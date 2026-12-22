@@ -3,12 +3,16 @@
 An engineering reference architecture for document intelligence and Retrieval-Augmented
 Generation (RAG), built phase by phase in Python.
 
-> **Status: Phase 3 of 6: embeddings, PostgreSQL/pgvector and hybrid retrieval.**
+> **Status: Phase 4 of 6: RAG orchestration, optional LLM providers and a FastAPI reference API.**
 > This is an engineering reference project, not a commercial product and not production-ready.
-> Parsing, normalisation, chunking, storage and ranking are real. By default everything runs
-> offline with **lexical** (word-overlap) hashed embeddings and an in-memory store, and the
-> generated answer is still a **simulated** extraction; a semantic OpenAI embedder and a real
-> PostgreSQL store are optional. No language model is called anywhere.
+> Parsing, chunking, storage, ranking, evidence gating and citation validation are real. By
+> default everything runs offline: **lexical** (word-overlap) hashed embeddings, an in-memory
+> store and a **simulated** extractive "answer" that quotes retrieved text. OpenAI embeddings,
+> PostgreSQL, and OpenAI/Anthropic generation are optional; they need explicit network
+> permission and credentials, and **no live provider has ever been called by this repository's
+> tests or demos**. Citation validation is structural: it does not verify that the answer is
+> true or that the cited text supports it, and it does not prevent hallucination or prompt
+> injection.
 
 © 2026 Ioann Serediuk. All rights reserved. No license is granted by this repository;
 third-party attributions are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
@@ -49,6 +53,20 @@ third-party attributions are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTI
 | Retrieval | exact cosine, full-text (BM25 in memory / `ts_rank` in PostgreSQL), **hybrid Reciprocal Rank Fusion** with weights and per-result score components, metadata/document filters applied before ranking, heuristic reranker behind a `Reranker` protocol, duplicate-aware collapsing that keeps provenance |
 | Evaluation | synthetic dataset with graded chunk-level judgments, paraphrases and negative controls; Hit@K, Precision@K, Recall@K, MRR, nDCG@K; deterministic reports (`rag-pipeline-eval`) |
 | Infrastructure | isolated, localhost-only pgvector Docker Compose (digest-pinned); `rag-pipeline-db migrate/status` |
+
+**Phase 4 additions**
+
+| Area | What exists |
+| --- | --- |
+| Orchestration | `RagPipeline`: normalise question, retrieve (filters before ranking), **evidence policy**, optional rerank, token-budgeted context, generate, **citation validation**; returns a `RagAnswer` stating exactly why it ended (`answered`, `no_results`, `insufficient_evidence`, `context_budget_exhausted`, `model_declined`, `generation_rejected`, `provider_failure`) |
+| Abstention | score-kind-aware acceptance (cosine / BM25-`ts_rank` coverage + relative score / RRF by components / rerank); no generation call when evidence is rejected; evaluated on unrelated, vague, adjacent, decoy and held-out cases, with failures reported |
+| Providers | offline extractive (default, simulated); optional **OpenAI Responses API** and **Anthropic Messages API** adapters on the official SDKs: strict structured output, bounded concurrency, deadlines, controlled retries with `Retry-After`, usage, typed secret-free errors |
+| Grounding | citations only to retrieved context, with identity, canonical span, page, section and duplicate-source attribution; instructions and untrusted data kept in separate channels |
+| API | FastAPI app: documents (upload/list/get/delete), search, query, tasks, health/ready; bearer auth, request ids, body/upload limits, bounded ingestion queue, structured errors, lifespan-managed database, loopback-only by default |
+| CLIs | `rag-pipeline-ask`, `rag-pipeline-api` (+ `rag-pipeline-eval --abstention`) |
+
+Documentation: **[docs/generation.md](docs/generation.md)** (lifecycle, abstention, prompts,
+citations, providers) and **[docs/api.md](docs/api.md)** (endpoints, boundaries, security).
 
 Documentation: **[docs/retrieval.md](docs/retrieval.md)** (embedding spaces, score semantics, RRF,
 reranking, evaluation) and **[docs/database.md](docs/database.md)** (schema, migrations, atomic
@@ -94,7 +112,10 @@ src/rag_pipeline/
   embeddings/      provider protocol, hashing (lexical, offline) and OpenAI (semantic, optional)
   storage/         store protocols, in-memory store (+BM25), postgres/ (pgvector, migrations)
   retrieval/       vector, lexical, hybrid (RRF), reranker, duplicate-aware, limits
-  generation/ evaluation/   simulated generator; metrics, synthetic dataset, mode comparison
+  rag/             evidence policy, context budget, citation validator, RagPipeline
+  generation/      extractive (simulated), OpenAI Responses and Anthropic Messages adapters, prompts
+  evaluation/      metrics, synthetic datasets, mode comparison, abstention evaluation
+  api/             FastAPI app, auth, middleware, uploads, bounded task manager
   execution.py     bounded concurrency and timeouts
   infrastructure/  settings, wiring, Phase 1 demo, ingestion CLI
 tests/unit/ tests/integration/ tests/builders.py (synthetic PDF/DOCX/ZIP builders)
@@ -112,7 +133,9 @@ uv sync                     # core only: domain, text/Markdown, chunking, Phase 
 uv sync --extra documents   # + PDF (pypdf) and DOCX (python-docx)
 uv sync --extra pdf         # or just one of them (--extra docx)
 uv sync --extra postgres    # PostgreSQL + pgvector store (psycopg, psycopg-pool)
-uv sync --extra openai      # optional semantic embeddings (openai SDK)
+uv sync --extra openai      # optional semantic embeddings + OpenAI Responses generation
+uv sync --extra anthropic   # optional Anthropic Messages generation
+uv sync --extra api         # FastAPI, uvicorn, python-multipart
 uv sync --extra all         # everything optional
 cp .env.example .env        # optional; every value has a safe default
 ```
@@ -159,6 +182,31 @@ uv run rag-pipeline-eval --store postgres
 docker compose -f docker/compose.pgvector.yaml down -v
 ```
 
+Question answering with validated citations, and refusal when evidence is missing
+(offline; the answer is **simulated** and labelled as such):
+
+```bash
+uv run rag-pipeline-ask examples/sample_docs "which page covers citations" --recursive --mode hybrid
+uv run rag-pipeline-ask examples/sample_docs "what is the capital of australia" --recursive \
+    --show-decisions            # exit code 3: insufficient evidence, no generation call made
+uv run rag-pipeline-eval --abstention     # answer-vs-abstain evaluation, failures included
+```
+
+The HTTP API (needs `--extra api`; binds to loopback; the token is required):
+
+```bash
+export RAG_API_AUTH_TOKEN="$(openssl rand -hex 24)"
+uv run rag-pipeline-api &
+T="Authorization: Bearer $RAG_API_AUTH_TOKEN"
+curl -s -H "$T" -F file=@examples/sample_docs/report.pdf localhost:8000/api/v1/documents
+curl -s -H "$T" -H 'content-type: application/json' localhost:8000/api/v1/query \
+     -d '{"question":"which page covers citations"}'
+```
+
+With PostgreSQL (start the container as above, set `RAG_STORE_BACKEND=postgres` and
+`RAG_POSTGRES_DSN`): the same commands work with `--store postgres`, and the API restores its
+document catalogue from the database at start-up.
+
 Phase 1 demonstration (unchanged):
 
 ```bash
@@ -191,7 +239,10 @@ uv build
 | `pypdf` | pure-Python PDF text extraction, encryption detection | extra `pdf` |
 | `python-docx` | structured DOCX reading (pulls in `lxml`) | extra `docx` |
 | `psycopg[binary]`, `psycopg-pool` | async PostgreSQL driver and bounded connection pool | extra `postgres` |
-| `openai` | official SDK for the optional semantic embedder (retries disabled; policy is ours) | extra `openai` |
+| `openai` | official SDK: optional semantic embedder and Responses API generation (retries disabled; policy is ours) | extra `openai` |
+| `anthropic` | official SDK: optional Messages API generation | extra `anthropic` |
+| `fastapi`, `uvicorn`, `python-multipart` | ASGI application, server, multipart uploads | extra `api` |
+| dev: `httpx` | in-process ASGI test client | dev only |
 | `pytest`, `pytest-asyncio`, `pytest-cov`, `mypy`, `ruff` | quality gates | dev only |
 
 `pypdf` and `python-docx` are widely used and permissively licensed; the DOCX archive is
@@ -209,6 +260,17 @@ isolated, resource-limited process or container. Details in
 
 ## Known limitations
 
+- **Grounding is structural.** Citations are verified to point at the evidence supplied; nothing
+  verifies that the cited text supports the answer. Hallucination and prompt injection are
+  mitigated (separate channels, nonce delimiters, strict output schema, no tools), not solved.
+- **Abstention is a filter, not a truth detector.** It refuses unrelated and vague questions, but
+  accepts on-topic questions the corpus does not answer and keyword-stuffed decoys, and refuses
+  paraphrases under lexical embeddings. Thresholds for semantic embeddings are uncalibrated.
+- **Live providers are untested against the real services** (mocked HTTP only). Token budgeting
+  uses a `chars / 4` heuristic.
+- **The API is single-tenant**: one static token, no users or quotas, no TLS (use a proxy), task
+  state in process memory, one process per database.
+
 - Offsets refer to canonical (normalised) text, never to raw bytes or PDF coordinates.
 - No OCR: image-only pages are reported, not read. Layout-heavy PDFs may extract imperfectly.
 - DOCX headers/footers/footnotes/text boxes/nested tables are skipped; no page numbers.
@@ -224,8 +286,8 @@ isolated, resource-limited process or container. Details in
 - The evaluation dataset is small and synthetic: it validates the machinery, not model quality.
 - One embedding space per database; forward-only migrations; the registry is rebuilt from
   PostgreSQL via `restore()` (a service that skips it reports `indexed` instead of `updated`).
-- No file watching, deletion detection, remote URLs, LLM providers, FastAPI, observability, CI or
-  application containers yet.
+- No file watching, deletion detection, remote URLs, observability, CI or application containers
+  yet.
 
 ## Implementation roadmap
 
@@ -234,6 +296,7 @@ isolated, resource-limited process or container. Details in
    intelligent chunking, deduplication and lifecycle.
 3. **Phase 3 (done):** embeddings, PostgreSQL/pgvector storage, hybrid retrieval, reranking
    protocol, retrieval evaluation.
-4. Phase 4: RAG orchestration, grounded answers, citations, provider adapters, FastAPI.
+4. **Phase 4 (done):** RAG orchestration, grounded answers, citations, abstention, provider
+   adapters, FastAPI.
 5. Phase 5: evaluation, security hardening, observability, performance, CI.
 6. Phase 6: Docker infrastructure, engineering documentation, release validation.

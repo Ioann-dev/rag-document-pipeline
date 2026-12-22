@@ -5,7 +5,7 @@ This repository's own source code is © 2026 Ioann Serediuk. All rights reserved
 The package built from this repository contains only that source code; it does **not**
 bundle or redistribute the dependencies below. They are installed separately by `uv`
 from PyPI under their own licenses, which remain the property of their respective
-authors. Versions are those pinned in `uv.lock` at Phase 3.
+authors. Versions are those pinned in `uv.lock` at Phase 4.
 
 ## Runtime dependencies
 
@@ -54,6 +54,25 @@ installed separately by the user and used through its public API as a dynamicall
 library. If you redistribute an environment containing psycopg, you must comply with the LGPL
 (provide its license text and source, and allow relinking/replacement).
 
+## Optional runtime dependencies for Phase 4 (extras `anthropic`, `api`)
+
+| Package | Version | License | Extra |
+| --- | --- | --- | --- |
+| anthropic | 2.24.0 | Apache-2.0 | `anthropic` |
+| docstring-parser (dependency of anthropic) | 0.18.0 | MIT | `anthropic` |
+| opentelemetry-api (dependency of anthropic and fastapi) | 1.46.2 | Apache-2.0 | `anthropic`, `api` |
+| fastapi | 0.168.4 | MIT | `api` |
+| starlette | 1.11.2 | BSD-3-Clause | `api` |
+| annotated-doc (dependency of fastapi) | 0.0.7 | MIT | `api` |
+| uvicorn | 0.58.0 | BSD-3-Clause | `api` |
+| click (dependency of uvicorn) | 8.5.1 | BSD-3-Clause | `api` |
+| h11 (dependency of uvicorn) | 0.16.0 | MIT | `api` |
+| python-multipart | 0.0.37 | Apache-2.0 | `api` |
+
+`httpx` 0.29.0 (BSD-3-Clause) and `httpcore` 1.0.9 (BSD-3-Clause) are used only by the test-suite
+(ASGI test client) and are *development* dependencies. `openai` (Apache-2.0, extra `openai`) now
+also powers the optional Responses API generation provider. No SDK code or model is bundled.
+
 ## Container image (development only)
 
 `docker/compose.pgvector.yaml` references `pgvector/pgvector:pg16` (PostgreSQL License for
@@ -64,6 +83,7 @@ machine and is not distributed with this repository.
 
 | Package | Version | License |
 | --- | --- | --- |
+| httpx | 0.29.0 | BSD-3-Clause |
 | pytest | 9.2.0 | MIT |
 | pytest-asyncio | 1.5.0 | Apache-2.0 |
 | pytest-cov | 7.1.0 | MIT |

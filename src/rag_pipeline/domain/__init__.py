@@ -18,6 +18,7 @@ from rag_pipeline.domain.generation import (
     FinishReason,
     GenerationRequest,
     GenerationResponse,
+    TokenUsage,
 )
 from rag_pipeline.domain.primitives import sha256_hex
 from rag_pipeline.domain.retrieval import (
@@ -59,5 +60,6 @@ __all__ = [
     "SourceKind",
     "SourceRef",
     "StructureSpan",
+    "TokenUsage",
     "sha256_hex",
 ]

@@ -179,6 +179,13 @@ MRR@5 0.807; vector MRR@5 0.755; hybrid Hit@5 0.944, MRR@5 0.819.
   ~1e-6, but when many scores are near-tied the order can differ; at 64 dimensions the metrics
   were identical, at 256 they differed by at most about 0.01 (pinned by tests).
 
+## From retrieval to an answer: evidence acceptance
+
+Retrieval always returns *something*, so Phase 4 adds a score-kind-aware acceptance step between
+retrieval and generation (cosine thresholds, BM25/`ts_rank` coverage plus *relative* score, RRF
+judged by its components, never one global threshold). See [generation.md](generation.md) for the
+rules, the abstention evaluation (including the cases it fails) and the calibration warning.
+
 ## Limitations
 
 - Vector search is exact (a sequential scan), O(n) per query; there is no ANN index (HNSW/IVFFlat)

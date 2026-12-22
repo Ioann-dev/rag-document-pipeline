@@ -9,7 +9,9 @@ from typing import Any
 import openai
 
 # The SDK depends on whichever httpx distribution it was built against; follow it.
-_httpx: Any = importlib.import_module("httpx2" if importlib.util.find_spec("httpx2") else "httpx")
+http_module: Any = importlib.import_module(
+    "httpx2" if importlib.util.find_spec("httpx2") else "httpx"
+)
 
 HttpRequest = Any
 HttpResponse = Any
@@ -19,7 +21,7 @@ Handler = Callable[[HttpRequest], HttpResponse]
 
 def response(status: int, body: object, headers: dict[str, str] | None = None) -> HttpResponse:
     """An HTTP response with a JSON body."""
-    return _httpx.Response(status, json=body, headers=headers or {})
+    return http_module.Response(status, json=body, headers=headers or {})
 
 
 def embedding_body(
@@ -45,11 +47,11 @@ def error_body(message: str = "boom") -> dict[str, Any]:
 
 def make_client(handler: Handler, *, api_key: str = "sk-test-key") -> openai.AsyncOpenAI:
     """A real ``AsyncOpenAI`` whose transport is ``handler`` and whose own retries are off."""
-    transport = _httpx.MockTransport(handler)
+    transport = http_module.MockTransport(handler)
     return openai.AsyncOpenAI(
         api_key=api_key,
         base_url="https://api.invalid/v1",
-        http_client=_httpx.AsyncClient(transport=transport),
+        http_client=http_module.AsyncClient(transport=transport),
         max_retries=0,
     )
 
@@ -61,9 +63,9 @@ def request_json(request: HttpRequest) -> dict[str, Any]:
 
 def timeout_error(request: HttpRequest) -> Exception:
     """The transport-level timeout exception the SDK translates to ``APITimeoutError``."""
-    return _httpx.ReadTimeout("timed out", request=request)  # type: ignore[no-any-return]
+    return http_module.ReadTimeout("timed out", request=request)  # type: ignore[no-any-return]
 
 
 def connect_error(request: HttpRequest) -> Exception:
     """The transport-level connection failure."""
-    return _httpx.ConnectError("refused", request=request)  # type: ignore[no-any-return]
+    return http_module.ConnectError("refused", request=request)  # type: ignore[no-any-return]

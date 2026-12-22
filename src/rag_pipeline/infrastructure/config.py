@@ -68,6 +68,46 @@ class Settings(BaseSettings):
     embedding_max_retries: Annotated[int, Field(ge=0, le=10)] = 3
     embedding_max_concurrency: Annotated[int, Field(ge=1, le=8)] = 2
 
+    # Phase 4: generation providers. The offline extractive provider is the default and is
+    # *simulated*; "openai" (Responses API) and "anthropic" (Messages API) are optional, need
+    # allow_network=true and a key, and are never contacted by tests or demos.
+    generation_provider: Literal["extractive", "openai", "anthropic"] = "extractive"
+    openai_generation_model: Annotated[str, Field(min_length=1, max_length=100)] = "gpt-4o-mini"
+    anthropic_api_key: SecretStr | None = None
+    anthropic_model: Annotated[str, Field(min_length=1, max_length=100)] = "claude-haiku-4-5"
+    anthropic_base_url: Annotated[str, Field(max_length=500, pattern=_HTTP_URL)] | None = None
+    generation_request_timeout_seconds: Annotated[float, Field(gt=0, le=300)] = 60.0
+    generation_max_retries: Annotated[int, Field(ge=0, le=10)] = 3
+    generation_max_concurrency: Annotated[int, Field(ge=1, le=16)] = 2
+    rag_deadline_seconds: Annotated[float, Field(gt=0, le=600)] = 90.0
+
+    # Phase 4: RAG context budget and evidence acceptance (see docs/retrieval.md)
+    rag_max_contexts: Annotated[int, Field(ge=1, le=50)] = 6
+    rag_max_context_tokens: Annotated[int, Field(ge=16, le=200_000)] = 3000
+    rag_candidate_pool: Annotated[int, Field(ge=1, le=100)] = 10
+    evidence_min_cosine: Annotated[float, Field(ge=-1.0, le=1.0)] | None = None
+    evidence_min_term_coverage: Annotated[float, Field(ge=0.0, le=1.0)] = 0.5
+    evidence_min_lexical_relative: Annotated[float, Field(ge=0.0, le=1.0)] = 0.3
+    evidence_min_rerank: Annotated[float, Field(ge=0.0, le=1.0)] = 0.4
+    evidence_min_signals: Annotated[int, Field(ge=1, le=8)] = 1
+    evidence_min_chunks: Annotated[int, Field(ge=1, le=50)] = 1
+
+    # Phase 4: HTTP API (single-tenant reference application)
+    api_auth_token: SecretStr | None = None
+    api_host: Annotated[str, Field(min_length=1, max_length=255)] = "127.0.0.1"
+    api_port: Annotated[int, Field(ge=1, le=65535)] = 8000
+    api_allow_non_loopback: bool = False
+    api_enable_docs: bool = False
+    api_max_request_bytes: Annotated[int, Field(ge=1_024, le=10_485_760)] = 65_536
+    api_max_upload_bytes: Annotated[int, Field(ge=1_024, le=10_485_760)] = 1_048_576
+    api_ingest_queue_size: Annotated[int, Field(ge=1, le=1000)] = 32
+    api_ingest_workers: Annotated[int, Field(ge=1, le=16)] = 2
+    api_ingest_timeout_seconds: Annotated[float, Field(gt=0, le=3600)] = 300.0
+    api_task_retention: Annotated[int, Field(ge=1, le=10_000)] = 500
+    api_max_concurrent_queries: Annotated[int, Field(ge=1, le=256)] = 16
+    api_max_page_size: Annotated[int, Field(ge=1, le=500)] = 100
+    api_shutdown_grace_seconds: Annotated[float, Field(gt=0, le=120)] = 10.0
+
     # Phase 3: storage backend
     store_backend: Literal["memory", "postgres"] = "memory"
     postgres_dsn: SecretStr | None = None
@@ -102,6 +142,18 @@ class Settings(BaseSettings):
             raise ValueError(msg)
         if self.embedding_provider == "openai" and self.openai_api_key is None:
             msg = "embedding_provider=openai requires openai_api_key"
+            raise ValueError(msg)
+        if self.generation_provider != "extractive" and not self.allow_network:
+            msg = "a live generation provider requires allow_network=true (off by default)"
+            raise ValueError(msg)
+        if self.generation_provider == "openai" and self.openai_api_key is None:
+            msg = "generation_provider=openai requires openai_api_key"
+            raise ValueError(msg)
+        if self.generation_provider == "anthropic" and self.anthropic_api_key is None:
+            msg = "generation_provider=anthropic requires anthropic_api_key"
+            raise ValueError(msg)
+        if self.api_auth_token is not None and len(self.api_auth_token.get_secret_value()) < 16:  # noqa: PLR2004
+            msg = "api_auth_token must be at least 16 characters"
             raise ValueError(msg)
         if self.store_backend == "postgres" and self.postgres_dsn is None:
             msg = "store_backend=postgres requires postgres_dsn"

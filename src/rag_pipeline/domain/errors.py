@@ -26,6 +26,7 @@ class ErrorCode(StrEnum):
     DEPENDENCY_MISSING = "dependency_missing"
     AUTHENTICATION = "authentication"
     RATE_LIMITED = "rate_limited"
+    INVALID_OUTPUT = "invalid_output"
 
 
 class PipelineStage(StrEnum):

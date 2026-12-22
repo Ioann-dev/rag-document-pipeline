@@ -28,6 +28,10 @@ class IngestionRegistry:
             and entry.fingerprint == fingerprint
         )
 
+    def entries(self) -> tuple[RegistryEntry, ...]:
+        """All indexed sources, sorted by URI."""
+        return tuple(sorted(self._entries.values(), key=lambda entry: entry.source_uri))
+
     def put(self, entry: RegistryEntry) -> None:
         """Insert or replace the entry for its URI. A source keeps its first-registration slot."""
         self._entries[entry.source_uri] = entry

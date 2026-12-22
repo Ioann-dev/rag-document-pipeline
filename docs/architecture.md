@@ -1,4 +1,4 @@
-# Architecture (Phases 1-3)
+# Architecture (Phases 1-4)
 
 Phase 2 adds real local ingestion on top of the Phase 1 contracts; see
 [ingestion.md](ingestion.md) for formats, normalisation, chunking, identity and security detail.
@@ -206,3 +206,68 @@ the Phase 2 write-new-then-delete-old path with compensating rollback.
   database is the source of truth, which keeps the Phase 2 service API unchanged.
 - **Optional dependencies behind guarded imports**, as in Phase 2: a missing `psycopg` or `openai`
   is a typed `dependency_missing` error, never an import failure of the core package.
+
+## Phase 4 additions
+
+Details: [generation.md](generation.md) (orchestration, grounding, abstention, providers) and
+[api.md](api.md) (HTTP boundaries and security).
+
+```mermaid
+flowchart TB
+    subgraph api["api (optional extra)"]
+        MW[RequestContextMiddleware] --> RT[Routes + bearer auth]
+        RT --> TM[TaskManager<br/>bounded queue + workers]
+        RT --> LIM[Concurrency limiter]
+    end
+    subgraph rag["rag"]
+        RP[RagPipeline]
+        EV[EvidencePolicy / assess]
+        CB[ContextBudget / select_contexts]
+        CV[CitationValidator]
+        RP --> EV --> CB --> CV
+    end
+    subgraph gen["generation"]
+        EX[Extractive - default, simulated]
+        OA[OpenAIResponsesProvider]
+        AN[AnthropicMessagesProvider]
+        PR[prompt.py: instructions vs data]
+        RS[resilience.py: retries, deadlines, error mapping]
+        OA --> PR
+        AN --> PR
+        OA --> RS
+        AN --> RS
+    end
+    TM --> ING[IngestionService - Phase 2/3]
+    LIM --> RP
+    RP --> RET[Retriever stack - Phase 3]
+    RP --> gen
+    ING --> ST[(Store)]
+    RET --> ST
+```
+
+### Decisions and trade-offs
+
+- **Orchestration returns outcomes, not exceptions.** "No results", "insufficient evidence",
+  "model declined", "generation rejected" and "provider failure" are `RagAnswer` statuses.
+  Only invalid requests and retrieval-infrastructure failures raise. The API turns the statuses
+  that are *errors from the client's view* into 502/503/504 and keeps refusals as 200.
+- **The evidence gate sits before generation.** Rejected evidence never reaches a model, which is
+  both a cost and a safety property (documents that fail the gate cannot inject anything).
+- **Per-kind acceptance rules, no global threshold.** Cosine, BM25 and RRF are different
+  quantities; each is judged by a rule that fits it. The price is more configuration and the
+  need to calibrate semantic embedders.
+- **Structural citation validation, honestly named.** `entailment_verified` is a constant `false`
+  in the answer model. Adding a verifier later changes a value, not the contract.
+- **Providers speak one tiny structured contract** (`answer`, `citations`, `insufficient_evidence`).
+  Both SDK adapters share the prompt, schema, retry and error-mapping code; only the call and the
+  response shape differ. Our own retry policy replaces the SDKs' (their retries are disabled) so
+  behaviour is explicit and testable.
+- **Instructions and data never share a channel.** The system prompt is a constant; retrieved text
+  is nonce-delimited data in the user message; clients cannot supply prompts.
+- **The API is a thin shell.** Handlers convert domain objects to strict response models and call
+  the same services as the CLIs. Infrastructure is built by the lifespan and can be injected for
+  tests, so the *real* application is tested in-process and against real PostgreSQL.
+- **Bounded everything.** Request bodies, uploads, queue, workers, per-task and per-request
+  deadlines, concurrent queries; overload is a fast, retryable 503 rather than unbounded buffering.
+- **Optional dependencies behind extras** (`api`, `anthropic`, `openai`, `postgres`, ...): the
+  core package and every Phase 1-3 demo still work with none of them installed.

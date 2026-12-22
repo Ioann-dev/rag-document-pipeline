@@ -2,7 +2,15 @@
 
 from rag_pipeline.domain import ErrorCode, PipelineException, PipelineStage
 from rag_pipeline.embeddings import EmbeddingProvider, HashingEmbeddingProvider
+from rag_pipeline.generation import (
+    AnthropicMessagesProvider,
+    ExtractiveGenerationProvider,
+    GenerationProvider,
+    OpenAIResponsesProvider,
+    RetryPolicy,
+)
 from rag_pipeline.infrastructure.config import Settings
+from rag_pipeline.rag import ContextBudget, EvidencePolicy, RagPipeline
 from rag_pipeline.retrieval import (
     BoundedRetriever,
     DuplicateAwareRetriever,
@@ -94,4 +102,78 @@ def build_retriever(
         retriever = DuplicateAwareRetriever(retriever)
     return BoundedRetriever(
         retriever, max_query_chars=settings.max_query_chars, max_top_k=settings.max_top_k
+    )
+
+
+def build_generator(settings: Settings) -> GenerationProvider:
+    """The configured generation provider. The default is the offline, *simulated* one."""
+    policy = RetryPolicy(
+        max_retries=settings.generation_max_retries,
+        request_timeout=settings.generation_request_timeout_seconds,
+    )
+    if settings.generation_provider == "openai":
+        assert settings.openai_api_key is not None  # noqa: S101 - enforced by Settings
+        return OpenAIResponsesProvider(
+            api_key=settings.openai_api_key,
+            model=settings.openai_generation_model,
+            base_url=settings.openai_base_url,
+            policy=policy,
+            max_concurrency=settings.generation_max_concurrency,
+        )
+    if settings.generation_provider == "anthropic":
+        assert settings.anthropic_api_key is not None  # noqa: S101 - enforced by Settings
+        return AnthropicMessagesProvider(
+            api_key=settings.anthropic_api_key,
+            model=settings.anthropic_model,
+            base_url=settings.anthropic_base_url,
+            policy=policy,
+            max_concurrency=settings.generation_max_concurrency,
+        )
+    return ExtractiveGenerationProvider()
+
+
+def build_evidence_policy(settings: Settings, embedder: EmbeddingProvider) -> EvidencePolicy:
+    """Evidence rules: kind-specific defaults for the embedder, overridden by explicit settings."""
+    base = EvidencePolicy.for_embedding_kind(embedder.space.kind)
+    return base.model_copy(
+        update={
+            "min_cosine": (
+                settings.evidence_min_cosine
+                if settings.evidence_min_cosine is not None
+                else base.min_cosine
+            ),
+            "min_term_coverage": settings.evidence_min_term_coverage,
+            "min_lexical_relative": settings.evidence_min_lexical_relative,
+            "min_rerank": settings.evidence_min_rerank,
+            "min_supporting_signals": settings.evidence_min_signals,
+            "min_evidence_chunks": settings.evidence_min_chunks,
+        }
+    )
+
+
+def build_rag_pipeline(
+    settings: Settings,
+    embedder: EmbeddingProvider,
+    store: VectorStore,
+    generator: GenerationProvider,
+    *,
+    mode: str | None = None,
+) -> RagPipeline:
+    """A fully wired :class:`RagPipeline`. Reranking, if enabled, is a pipeline stage."""
+    retriever = build_retriever(
+        settings.model_copy(update={"rerank": False}), embedder, store, mode=mode
+    )
+    return RagPipeline(
+        retriever=retriever,
+        generator=generator,
+        policy=build_evidence_policy(settings, embedder),
+        budget=ContextBudget(
+            max_contexts=settings.rag_max_contexts,
+            max_context_tokens=settings.rag_max_context_tokens,
+        ),
+        reranker=LexicalOverlapReranker() if settings.rerank else None,
+        max_query_chars=settings.max_query_chars,
+        candidate_pool=min(settings.rag_candidate_pool, settings.max_top_k),
+        max_output_tokens=settings.max_output_tokens,
+        generation_timeout_seconds=settings.rag_deadline_seconds,
     )

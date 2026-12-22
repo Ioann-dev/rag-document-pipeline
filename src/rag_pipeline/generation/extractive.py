@@ -1,11 +1,21 @@
 """Simulated generation provider: stitches retrieved text together. No model is called."""
 
+import re
+
 from rag_pipeline.domain import (
     Citation,
     FinishReason,
     GenerationRequest,
     GenerationResponse,
 )
+
+_MARKER_LIKE = re.compile(r"\[(\d{1,3})\]")
+
+
+def _defuse(text: str) -> str:
+    """Rewrite ``[n]`` in quoted text as ``(n)`` so documents cannot forge citation markers."""
+    return _MARKER_LIKE.sub(r"(\1)", text)
+
 
 SIMULATION_BANNER = "[SIMULATED - extractive offline adapter, not a language model]"
 
@@ -34,7 +44,7 @@ class ExtractiveGenerationProvider:
             Citation.from_result(result, label=label, max_excerpt_chars=self._max_excerpt_chars)
             for label, result in enumerate(request.contexts, start=1)
         )
-        body = " ".join(f"{c.excerpt} [{c.label}]" for c in citations)
+        body = " ".join(f"{_defuse(c.excerpt)} [{c.label}]" for c in citations)
         words = f"{SIMULATION_BANNER} {body}".split()
         truncated = len(words) > request.max_output_tokens
         return GenerationResponse(

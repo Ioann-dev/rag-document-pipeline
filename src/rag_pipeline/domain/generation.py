@@ -14,7 +14,7 @@ from rag_pipeline.domain.primitives import (
     ModelId,
     NonBlankText,
 )
-from rag_pipeline.domain.retrieval import RetrievalResult
+from rag_pipeline.domain.retrieval import RetrievalResult, SourceRef
 
 MAX_CONTEXTS = 50
 MAX_CITATIONS = 50
@@ -38,6 +38,7 @@ class Citation(DomainModel):
     page_start: Annotated[int, Field(ge=1)] | None = None
     page_end: Annotated[int, Field(ge=1)] | None = None
     section: Annotated[tuple[HeadingLabel, ...], Field(max_length=6)] = ()
+    also_found_in: Annotated[tuple[SourceRef, ...], Field(max_length=100)] = ()
 
     @model_validator(mode="after")
     def _span_is_valid(self) -> Self:
@@ -68,6 +69,7 @@ class Citation(DomainModel):
             page_start=chunk.page_start,
             page_end=chunk.page_end,
             section=chunk.section,
+            also_found_in=result.also_found_in,
         )
 
 
@@ -96,6 +98,18 @@ class FinishReason(StrEnum):
     NO_CONTEXT = "no_context"
 
 
+class TokenUsage(DomainModel):
+    """Provider-reported token usage for one generation call."""
+
+    input_tokens: Annotated[int, Field(ge=0)]
+    output_tokens: Annotated[int, Field(ge=0)]
+
+    @property
+    def total_tokens(self) -> int:
+        """Input plus output tokens."""
+        return self.input_tokens + self.output_tokens
+
+
 class GenerationResponse(DomainModel):
     """Generated answer with citations.
 
@@ -108,6 +122,7 @@ class GenerationResponse(DomainModel):
     model_id: ModelId
     simulated: bool
     finish_reason: FinishReason
+    usage: TokenUsage | None = None
 
     @model_validator(mode="after")
     def _citations_are_coherent(self) -> Self:
