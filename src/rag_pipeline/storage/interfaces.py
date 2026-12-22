@@ -26,6 +26,10 @@ class VectorStore(Protocol):
         """Remove every chunk of a document and return how many were removed."""
         ...
 
+    async def delete_chunks(self, chunk_ids: Sequence[str]) -> int:
+        """Remove the given chunks (unknown ids are ignored); return how many were removed."""
+        ...
+
     async def count(self) -> int:
         """Number of stored chunks."""
         ...

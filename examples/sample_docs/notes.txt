@@ -1,0 +1,7 @@
+Release notes (synthetic)
+
+The first milestone covers the domain model. The second milestone adds local ingestion,
+real PDF and DOCX parsing, and normalisation. Retrieval remains simulated until later.
+
+Open question: how should near-duplicate documents be handled? Exact duplicates are flagged
+but never discarded.

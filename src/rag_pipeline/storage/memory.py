@@ -84,6 +84,16 @@ class InMemoryVectorStore:
             self._signature = None
         return len(doomed)
 
+    async def delete_chunks(self, chunk_ids: Sequence[str]) -> int:
+        """Remove the given chunks; unknown ids are ignored."""
+        removed = 0
+        for chunk_id in chunk_ids:
+            if self._entries.pop(chunk_id, None) is not None:
+                removed += 1
+        if not self._entries:
+            self._signature = None
+        return removed
+
     async def count(self) -> int:
         """Number of stored chunks."""
         return len(self._entries)

@@ -19,6 +19,11 @@ class ErrorCode(StrEnum):
     TIMEOUT = "timeout"
     CONFIGURATION = "configuration"
     INTERNAL = "internal"
+    ACCESS_DENIED = "access_denied"
+    ENCRYPTED = "encrypted"
+    CORRUPTED = "corrupted"
+    EMPTY = "empty"
+    DEPENDENCY_MISSING = "dependency_missing"
 
 
 class PipelineStage(StrEnum):

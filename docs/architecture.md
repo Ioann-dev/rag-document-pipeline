@@ -1,4 +1,7 @@
-# Architecture (Phase 1)
+# Architecture (Phases 1-2)
+
+Phase 2 adds real local ingestion on top of the Phase 1 contracts; see
+[ingestion.md](ingestion.md) for formats, normalisation, chunking, identity and security detail.
 
 ## Layering
 
@@ -74,3 +77,70 @@ top-k, query length, output tokens, timeout and concurrency. Enforcement points:
   scalable; PostgreSQL/pgvector replaces it in Phase 3 behind the same protocol.
 - **Fail-fast settings**: unknown `.env` keys are rejected so typos cannot silently leave a
   safeguard at its default.
+
+## Phase 2 additions
+
+```mermaid
+flowchart TB
+    subgraph infrastructure
+        CFG[Settings] --> WIRE[local.py: build_local_pipeline]
+        CLI[ingest_cli] --> WIRE
+    end
+    subgraph ingestion
+        LOADER[LocalFileLoader + discover]
+        SVC[IngestionService]
+        REG[IngestionRegistry]
+        REP[IngestionReport]
+    end
+    subgraph processing
+        NORM[normalize_text]
+        PARSERS[Text / Markdown / PDF / DOCX parsers]
+        FMT[formats: signatures]
+    end
+    subgraph chunking
+        STRAT[fixed / paragraph / sentence / heading]
+        SEG[segments: spans + packing]
+    end
+    subgraph domain
+        DOC[Document + StructureSpan + hashes]
+        CH[DocumentChunk + page/section]
+    end
+    WIRE --> SVC
+    SVC --> LOADER --> FMT
+    SVC --> PARSERS --> NORM
+    SVC --> STRAT --> SEG
+    PARSERS --> DOC
+    STRAT --> CH
+    SVC --> REG
+    SVC --> REP
+    SVC -. protocols .-> EMB[EmbeddingProvider]
+    SVC -. protocols .-> STORE[VectorStore]
+```
+
+### What changed in the domain
+
+- `Document` gained `source_hash` (raw bytes), `structure` (`StructureSpan`s) and `warnings`.
+  `content_hash` is still exactly the SHA-256 of `Document.content`, so every Phase 1
+  invariant, identifier and test is unchanged; the new fields all default to empty.
+- `DocumentChunk` and `Citation` gained optional `page_start`, `page_end` and `section`.
+- `ErrorCode` gained `access_denied`, `encrypted`, `corrupted`, `empty`, `dependency_missing`.
+- `VectorStore` gained `delete_chunks`, which makes write-new-then-delete-old revisions possible
+  without a window where a document is missing from the index.
+
+### New decisions and trade-offs
+
+- **Normalise before identity.** Canonical text is normalised before the `Document` exists, so
+  `content_hash` and offsets refer to the same string. The cost: byte-different files can share a
+  `content_hash`, which is why the raw `source_hash` is kept separately.
+- **Provenance is part of identity.** Duplicates are flagged and kept rather than merged.
+- **Prepare/commit split.** Concurrency without nondeterminism, at the price of buffering
+  vectors until their turn to commit.
+- **Optional dependencies behind guarded imports.** The parser modules always import; a missing
+  library surfaces as a typed per-document error instead of an `ImportError` at startup.
+- **Structure from canonical text.** Plain-text and Markdown structure is derived from the final
+  string (so offsets are exact by construction); PDF/DOCX structure is recorded while
+  assembling blocks.
+- **Fingerprinted idempotence.** "Unchanged" means same document *and* same normalisation,
+  chunker and embedder settings; changing any of them re-indexes.
+- `infrastructure/offline.py` (Phase 1 `ingest_locations`) is kept for compatibility and the
+  Phase 1 demo; `IngestionService` supersedes it for local files.

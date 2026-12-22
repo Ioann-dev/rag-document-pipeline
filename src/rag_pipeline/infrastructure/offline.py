@@ -12,9 +12,9 @@ from rag_pipeline.domain import (
     ProcessingStatus,
 )
 from rag_pipeline.embeddings import EmbeddingProvider, HashingEmbeddingProvider
+from rag_pipeline.execution import gather_bounded
 from rag_pipeline.generation import ExtractiveGenerationProvider, GenerationProvider
 from rag_pipeline.infrastructure.config import Settings
-from rag_pipeline.infrastructure.limits import gather_bounded
 from rag_pipeline.ingestion import DocumentLoader, InMemoryDocumentLoader
 from rag_pipeline.processing import DocumentParser, PlainTextParser
 from rag_pipeline.retrieval import Retriever, VectorRetriever

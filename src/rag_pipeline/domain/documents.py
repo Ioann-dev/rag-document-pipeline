@@ -2,7 +2,9 @@
 
 import math
 import re
+from bisect import bisect_right
 from enum import StrEnum
+from functools import cached_property
 from typing import Annotated, Self
 from urllib.parse import urlsplit
 
@@ -11,6 +13,8 @@ from pydantic import Field, StringConstraints, TypeAdapter, field_validator, mod
 from rag_pipeline.domain.primitives import (
     MAX_CHUNK_CHARS,
     MAX_DOCUMENT_CHARS,
+    MAX_STRUCTURE_SPANS,
+    MAX_WARNINGS,
     ChunkId,
     ComponentName,
     DocumentId,
@@ -142,6 +146,45 @@ class DocumentMetadata(DomainModel):
         return None
 
 
+class BlockKind(StrEnum):
+    """Kind of structural block recognised in canonical text."""
+
+    HEADING = "heading"
+    PARAGRAPH = "paragraph"
+    LIST = "list"
+    TABLE = "table"
+    CODE = "code"
+
+
+HeadingLabel = Annotated[str, StringConstraints(min_length=1, max_length=200)]
+
+
+class StructureSpan(DomainModel):
+    """A structural block located by character offsets in *canonical* ``Document.content``.
+
+    Offsets never refer to raw file bytes. ``page`` is a 1-based page number for
+    paginated formats (PDF) and ``None`` otherwise. ``heading_path`` is the chain of
+    enclosing headings (a heading's own path ends with itself).
+    """
+
+    kind: BlockKind
+    start_char: Annotated[int, Field(ge=0)]
+    end_char: Annotated[int, Field(ge=1)]
+    page: Annotated[int, Field(ge=1)] | None = None
+    heading_path: Annotated[tuple[HeadingLabel, ...], Field(max_length=6)] = ()
+    level: Annotated[int, Field(ge=1, le=6)] | None = None
+
+    @model_validator(mode="after")
+    def _ordered(self) -> Self:
+        if self.end_char <= self.start_char:
+            msg = "end_char must be greater than start_char"
+            raise ValueError(msg)
+        return self
+
+
+Warning_ = Annotated[str, StringConstraints(min_length=1, max_length=300)]
+
+
 class RawDocument(DomainModel):
     """Undecoded payload returned by a loader, before parsing."""
 
@@ -163,6 +206,9 @@ class Document(DomainModel):
     metadata: DocumentMetadata = Field(default_factory=DocumentMetadata)
     content: Annotated[NonBlankText, Field(max_length=MAX_DOCUMENT_CHARS)]
     content_hash: Sha256Hex
+    source_hash: Sha256Hex | None = None
+    structure: Annotated[tuple[StructureSpan, ...], Field(max_length=MAX_STRUCTURE_SPANS)] = ()
+    warnings: Annotated[tuple[Warning_, ...], Field(max_length=MAX_WARNINGS)] = ()
 
     @model_validator(mode="after")
     def _identity_is_consistent(self) -> Self:
@@ -172,7 +218,42 @@ class Document(DomainModel):
         if self.document_id != derive_document_id(self.source.uri, self.content_hash):
             msg = "document_id does not match source URI and content hash"
             raise ValueError(msg)
+        previous_end = 0
+        for span in self.structure:
+            if span.start_char < previous_end:
+                msg = "structure spans must be sorted and non-overlapping"
+                raise ValueError(msg)
+            previous_end = span.end_char
+        if previous_end > len(self.content):
+            msg = "structure spans must lie within content"
+            raise ValueError(msg)
         return self
+
+    @cached_property
+    def _span_starts(self) -> tuple[int, ...]:
+        return tuple(span.start_char for span in self.structure)
+
+    def locate(self, start: int, end: int) -> tuple[int | None, int | None, tuple[str, ...]]:
+        """Structural provenance of the canonical range ``[start, end)``.
+
+        Returns ``(page_start, page_end, section)``: the page range of every
+        overlapping span that has a page, and the heading path of the span that
+        contains (or first follows) ``start``.
+        """
+        spans = self.structure
+        if not spans:
+            return None, None, ()
+        first = max(bisect_right(self._span_starts, start) - 1, 0)
+        if spans[first].end_char <= start and first + 1 < len(spans):
+            first += 1
+        pages: list[int] = []
+        index = first
+        while index < len(spans) and spans[index].start_char < end:
+            if spans[index].end_char > start and spans[index].page is not None:
+                pages.append(spans[index].page)  # type: ignore[arg-type]
+            index += 1
+        page_range = (min(pages), max(pages)) if pages else (None, None)
+        return page_range[0], page_range[1], spans[first].heading_path
 
     @classmethod
     def create(
@@ -181,8 +262,15 @@ class Document(DomainModel):
         source: DocumentSource,
         content: str,
         metadata: DocumentMetadata | None = None,
+        source_hash: str | None = None,
+        structure: tuple[StructureSpan, ...] = (),
+        warnings: tuple[str, ...] = (),
     ) -> Self:
-        """Build a document, deriving its hash and stable identifier."""
+        """Build a document, deriving its hash and stable identifier.
+
+        ``content`` must already be canonical (normalised). ``source_hash`` is the
+        SHA-256 of the original source bytes and is *not* part of the identity.
+        """
         content = _TEXT_ADAPTER.validate_python(content)  # must precede hashing (surrogates)
         content_hash = sha256_hex(content)
         return cls(
@@ -191,6 +279,9 @@ class Document(DomainModel):
             metadata=metadata or DocumentMetadata(),
             content=content,
             content_hash=content_hash,
+            source_hash=source_hash,
+            structure=structure,
+            warnings=warnings,
         )
 
 
@@ -210,9 +301,22 @@ class DocumentChunk(DomainModel):
     end_char: Annotated[int, Field(ge=1)]
     source_uri: Annotated[str, StringConstraints(min_length=1, max_length=2048)]
     title: str | None = None
+    page_start: Annotated[int, Field(ge=1)] | None = None
+    page_end: Annotated[int, Field(ge=1)] | None = None
+    section: Annotated[tuple[HeadingLabel, ...], Field(max_length=6)] = ()
 
     @model_validator(mode="after")
     def _positions_and_identity_are_consistent(self) -> Self:
+        if (self.page_start is None) != (self.page_end is None):
+            msg = "page_start and page_end must be set together"
+            raise ValueError(msg)
+        if (
+            self.page_start is not None
+            and self.page_end is not None
+            and (self.page_end < self.page_start)
+        ):
+            msg = "page_end must not precede page_start"
+            raise ValueError(msg)
         if self.end_char <= self.start_char:
             msg = "end_char must be greater than start_char"
             raise ValueError(msg)
@@ -236,6 +340,7 @@ class DocumentChunk(DomainModel):
         """
         text = document.content[start:end]
         text_hash = sha256_hex(text)
+        page_start, page_end, section = document.locate(start, end)
         return cls(
             chunk_id=derive_chunk_id(document.document_id, index, text_hash),
             document_id=document.document_id,
@@ -246,6 +351,9 @@ class DocumentChunk(DomainModel):
             end_char=end,
             source_uri=document.source.uri,
             title=document.metadata.title,
+            page_start=page_start,
+            page_end=page_end,
+            section=section,
         )
 
     def matches(self, document: Document) -> bool:

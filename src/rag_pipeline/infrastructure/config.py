@@ -1,7 +1,7 @@
 """Validated, environment-based settings. All values have safe offline defaults."""
 
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self, cast
 
 from pydantic import Field, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -38,6 +38,20 @@ class Settings(BaseSettings):
     operation_timeout_seconds: Annotated[float, Field(gt=0, le=300)] = 30.0
     max_concurrency: Annotated[int, Field(ge=1, le=32)] = 4
 
+    # Phase 2: chunking, parsing safeguards and batch limits
+    chunk_strategy: Literal["fixed", "paragraph", "sentence", "heading"] = "fixed"
+    max_chunks_per_document: Annotated[int, Field(ge=1, le=100_000)] = 5_000
+    max_extracted_chars: Annotated[int, Field(ge=1_000, le=10_000_000)] = 2_000_000
+    max_pdf_pages: Annotated[int, Field(ge=1, le=5_000)] = 500
+    max_docx_entries: Annotated[int, Field(ge=10, le=10_000)] = 1_000
+    max_docx_uncompressed_bytes: Annotated[int, Field(ge=1_024, le=500 * 1024 * 1024)] = (
+        50 * 1024 * 1024
+    )
+    max_compression_ratio: Annotated[int, Field(ge=2, le=1_000)] = 100
+    max_batch_files: Annotated[int, Field(ge=1, le=100_000)] = 1_000
+    max_directory_depth: Annotated[int, Field(ge=0, le=32)] = 8
+    document_timeout_seconds: Annotated[float, Field(gt=0, le=600)] = 60.0
+
     @model_validator(mode="after")
     def _cross_field_rules(self) -> Self:
         if self.chunk_overlap >= self.chunk_size:
@@ -49,14 +63,17 @@ class Settings(BaseSettings):
         return self
 
 
-def load_settings(*, env_file: Path | None = None) -> Settings:
+def load_settings(*, env_file: Path | None = None, **overrides: str | int | float) -> Settings:
     """Load settings, converting validation failures into a ``PipelineException``.
 
-    ``env_file`` overrides the default ``.env`` lookup. The error message names the
-    offending fields but never echoes their values.
+    ``env_file`` overrides the default ``.env`` lookup; ``overrides`` (for example CLI
+    flags) take precedence over the environment and are validated identically. The error
+    message names the offending fields but never echoes their values.
     """
     try:
-        return Settings() if env_file is None else Settings(_env_file=env_file)
+        if env_file is None:
+            return Settings(**cast("dict[str, Any]", overrides))
+        return Settings(_env_file=env_file, **cast("dict[str, Any]", overrides))
     except ValidationError as exc:
         fields = sorted({".".join(str(p) for p in e["loc"]) or "settings" for e in exc.errors()})
         raise PipelineException.of(

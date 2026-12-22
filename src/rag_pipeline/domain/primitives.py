@@ -11,6 +11,8 @@ MAX_DOCUMENT_CHARS = 10_000_000
 MAX_CHUNK_CHARS = 100_000
 MAX_QUERY_CHARS = 2_000
 MAX_EMBEDDING_DIMENSIONS = 4_096
+MAX_STRUCTURE_SPANS = 200_000
+MAX_WARNINGS = 100
 
 
 class DomainModel(BaseModel):
@@ -29,6 +31,15 @@ ModelId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-
 def sha256_hex(text: str) -> str:
     """Return the SHA-256 hex digest of ``text`` encoded as UTF-8."""
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def sha256_bytes_hex(data: bytes) -> str:
+    """Return the SHA-256 hex digest of raw bytes.
+
+    Used for *source* hashes. It is deliberately a different function from
+    :func:`sha256_hex`, which hashes canonical text, so the two can never be confused.
+    """
+    return hashlib.sha256(data).hexdigest()
 
 
 def derive_document_id(source_uri: str, content_hash: str) -> str:

@@ -18,6 +18,19 @@ dependencies = [
 
 [project.scripts]
 rag-pipeline-demo = "rag_pipeline.infrastructure.demo:main"
+rag-pipeline-ingest = "rag_pipeline.infrastructure.ingest_cli:main"
+
+[project.optional-dependencies]
+documents = [
+    "pypdf>=7.4.2",
+    "python-docx>=1.2.0",
+]
+pdf = [
+    "pypdf>=7.4.2",
+]
+docx = [
+    "python-docx>=1.2.0",
+]
 
 [build-system]
 requires = ["uv_build>=0.13.0,<0.14.0"]
@@ -29,9 +42,11 @@ module-name = "rag_pipeline"
 [dependency-groups]
 dev = [
     "mypy>=2.5.0",
+    "pypdf>=7.4.2",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
     "pytest-cov>=7.1.0",
+    "python-docx>=1.2.0",
     "ruff>=0.17.8",
 ]
 
@@ -48,8 +63,9 @@ select = [
 ignore = ["PLR0913"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "PLR2004", "S105", "S106"]
+"tests/**" = ["S101", "PLR2004", "S105", "S106", "S107", "S603", "RUF001", "PT018"]
 "src/rag_pipeline/infrastructure/demo.py" = ["T201"]
+"src/rag_pipeline/infrastructure/ingest_cli.py" = ["T201"]
 
 [tool.ruff.format]
 quote-style = "double"

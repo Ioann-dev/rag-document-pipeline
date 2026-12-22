@@ -1,6 +1,7 @@
 """Immutable, validated domain contracts shared by every pipeline stage."""
 
 from rag_pipeline.domain.documents import (
+    BlockKind,
     Document,
     DocumentChunk,
     DocumentMetadata,
@@ -8,6 +9,7 @@ from rag_pipeline.domain.documents import (
     MetadataAttribute,
     RawDocument,
     SourceKind,
+    StructureSpan,
 )
 from rag_pipeline.domain.embeddings import EmbeddingVector
 from rag_pipeline.domain.errors import ErrorCode, PipelineError, PipelineException, PipelineStage
@@ -22,6 +24,7 @@ from rag_pipeline.domain.retrieval import RetrievalQuery, RetrievalResult
 from rag_pipeline.domain.status import ProcessingRecord, ProcessingStatus
 
 __all__ = [
+    "BlockKind",
     "Citation",
     "Document",
     "DocumentChunk",
@@ -42,5 +45,6 @@ __all__ = [
     "RetrievalQuery",
     "RetrievalResult",
     "SourceKind",
+    "StructureSpan",
     "sha256_hex",
 ]

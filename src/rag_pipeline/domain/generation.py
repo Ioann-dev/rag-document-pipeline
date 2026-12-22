@@ -5,6 +5,7 @@ from typing import Annotated, Self
 
 from pydantic import Field, StringConstraints, model_validator
 
+from rag_pipeline.domain.documents import HeadingLabel
 from rag_pipeline.domain.primitives import (
     MAX_QUERY_CHARS,
     ChunkId,
@@ -34,6 +35,9 @@ class Citation(DomainModel):
     start_char: Annotated[int, Field(ge=0)]
     end_char: Annotated[int, Field(ge=1)]
     excerpt: Annotated[NonBlankText, Field(max_length=500)]
+    page_start: Annotated[int, Field(ge=1)] | None = None
+    page_end: Annotated[int, Field(ge=1)] | None = None
+    section: Annotated[tuple[HeadingLabel, ...], Field(max_length=6)] = ()
 
     @model_validator(mode="after")
     def _span_is_valid(self) -> Self:
@@ -61,6 +65,9 @@ class Citation(DomainModel):
             start_char=chunk.start_char,
             end_char=chunk.end_char,
             excerpt=excerpt,
+            page_start=chunk.page_start,
+            page_end=chunk.page_end,
+            section=chunk.section,
         )
 
 
