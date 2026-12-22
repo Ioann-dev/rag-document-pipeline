@@ -56,10 +56,24 @@ def test_phase2_limits_reject_out_of_bounds_values(name: str, value: object) -> 
         Settings.model_validate({name: value})
 
 
-def test_settings_repr_contains_no_credentials_or_paths() -> None:
-    text = repr(Settings())
-    assert "key" not in text.lower().replace("max_", "")  # no secret-bearing fields exist
-    assert str(Path.cwd()) not in text
+def test_settings_never_reveal_secrets_in_any_representation() -> None:
+    secret_key = "sk-test-value-that-must-not-leak"
+    secret_dsn = "postgresql://user:hunter2-password@127.0.0.1:5432/db"
+    s = Settings.model_validate(
+        {
+            "embedding_provider": "openai",
+            "allow_network": True,
+            "openai_api_key": secret_key,
+            "store_backend": "postgres",
+            "postgres_dsn": secret_dsn,
+        }
+    )
+    for rendering in (repr(s), str(s), s.model_dump_json(), str(s.model_dump())):
+        assert secret_key not in rendering
+        assert "hunter2" not in rendering
+    assert s.openai_api_key is not None
+    assert s.openai_api_key.get_secret_value() == secret_key  # still usable by the wiring
+    assert str(Path.cwd()) not in repr(Settings())
 
 
 @pytest.mark.parametrize(

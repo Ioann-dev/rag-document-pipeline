@@ -1,0 +1,94 @@
+"""``rag-pipeline-eval``: compare lexical, vector and hybrid retrieval on the synthetic dataset."""
+
+import argparse
+import asyncio
+import sys
+from collections.abc import Sequence
+
+from rag_pipeline.chunking import ParagraphChunker
+from rag_pipeline.domain import ErrorCode, PipelineException, PipelineStage
+from rag_pipeline.embeddings import EmbeddingProvider, HashingEmbeddingProvider
+from rag_pipeline.evaluation import EvalDataset, EvaluationReport, default_dataset, evaluate_modes
+from rag_pipeline.infrastructure.config import Settings, load_settings
+from rag_pipeline.infrastructure.wiring import build_retriever, open_store
+from rag_pipeline.ingestion import IngestionLimits, IngestionService, InMemoryDocumentLoader
+from rag_pipeline.processing import PlainTextParser
+from rag_pipeline.storage import DocumentIndex, VectorStore
+
+_EXIT_FAILURES = 2
+MODES = ("lexical", "vector", "hybrid")
+
+
+async def run_evaluation(
+    settings: Settings,
+    *,
+    dataset: EvalDataset | None = None,
+    store: VectorStore | None = None,
+    embedder: EmbeddingProvider | None = None,
+    min_score: float = 0.1,
+    k_values: Sequence[int] = (1, 3, 5),
+    cleanup: bool = True,
+) -> EvaluationReport:
+    """Index the dataset into ``store`` (in-memory by default) and compare the three modes.
+
+    ``min_score`` is the cosine threshold applied to vector retrieval (and therefore to the
+    vector leg of hybrid); lexical retrieval never returns chunks without a shared term.
+    When a persistent store is supplied, the evaluation sources are removed afterwards.
+    """
+    dataset = dataset or default_dataset()
+    embedder = embedder or HashingEmbeddingProvider(dimensions=settings.embedding_dimensions)
+    owned_store = store is None
+    store = store if store is not None else await open_store(settings, embedder)
+    try:
+        service = IngestionService(
+            loader=InMemoryDocumentLoader(
+                {d.name: d.text for d in dataset.documents}, max_bytes=100_000
+            ),
+            parser=PlainTextParser(),
+            chunker=ParagraphChunker(max_chars=140, overlap_chars=0),
+            embedder=embedder,
+            store=store,
+            limits=IngestionLimits(max_concurrency=settings.max_concurrency),
+            chunker_fingerprint="eval-paragraph-140",
+        )
+        ingested = await service.ingest([d.name for d in dataset.documents])
+        failed = [o.location for o in ingested.outcomes if o.error is not None]
+        if failed:
+            msg = f"evaluation corpus failed to index: {failed}"
+            raise PipelineException.of(ErrorCode.INTERNAL, PipelineStage.EVALUATE, msg)
+        retrievers = {mode: build_retriever(settings, embedder, store, mode=mode) for mode in MODES}
+        return await evaluate_modes(
+            dataset,
+            retrievers,
+            chunks_indexed=ingested.total_chunks,
+            k_values=k_values,
+            min_score=min_score,
+        )
+    finally:
+        if cleanup and isinstance(store, DocumentIndex):
+            for document in dataset.documents:
+                await store.delete_source(f"memory://{document.name}")
+        close = getattr(store, "close", None) if owned_store else None
+        if close is not None:
+            await close()
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Console entry point."""
+    parser = argparse.ArgumentParser(
+        prog="rag-pipeline-eval",
+        description="Compare lexical, vector and hybrid retrieval on the synthetic dataset.",
+    )
+    parser.add_argument("--store", choices=["memory", "postgres"], default=None)
+    parser.add_argument("--json", action="store_true", help="print the report as JSON")
+    parser.add_argument("--min-score", type=float, default=0.1, help="cosine threshold (vector)")
+    args = parser.parse_args(argv)
+    try:
+        overrides = {"store_backend": args.store} if args.store else {}
+        settings = load_settings(**overrides)
+        report = asyncio.run(run_evaluation(settings, min_score=args.min_score))
+    except PipelineException as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(report.model_dump_json(indent=2) if args.json else report.render())
+    return 0

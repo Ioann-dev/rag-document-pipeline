@@ -1,18 +1,9 @@
 """In-memory record of what has been indexed per source URI (idempotence, revisions, duplicates)."""
 
-from rag_pipeline.domain.primitives import ChunkId, DocumentId, DomainModel, Sha256Hex
 from rag_pipeline.ingestion.report import DuplicateMatch
+from rag_pipeline.storage.interfaces import IndexedSource
 
-
-class RegistryEntry(DomainModel):
-    """The indexed state of one source URI."""
-
-    source_uri: str
-    document_id: DocumentId
-    content_hash: Sha256Hex
-    source_hash: Sha256Hex | None
-    chunk_ids: tuple[ChunkId, ...]
-    fingerprint: str
+RegistryEntry = IndexedSource
 
 
 class IngestionRegistry:
@@ -38,8 +29,7 @@ class IngestionRegistry:
         )
 
     def put(self, entry: RegistryEntry) -> None:
-        """Insert or replace the entry for its source URI."""
-        self._entries.pop(entry.source_uri, None)
+        """Insert or replace the entry for its URI. A source keeps its first-registration slot."""
         self._entries[entry.source_uri] = entry
 
     def remove(self, source_uri: str) -> RegistryEntry | None:
@@ -49,11 +39,16 @@ class IngestionRegistry:
     def find_duplicate(
         self, source_uri: str, *, source_hash: str | None, content_hash: str
     ) -> tuple[str, DuplicateMatch] | None:
-        """The earliest-registered *other* source with identical bytes, else identical text."""
+        """The earliest-registered *earlier* source with identical bytes, else identical text.
+
+        Only sources registered before ``source_uri`` count (all sources if it is new), so the
+        first copy is never reported as a duplicate of a later one and the answer does not
+        depend on whether state was just built or restored.
+        """
         text_match: str | None = None
         for uri, entry in self._entries.items():
             if uri == source_uri:
-                continue
+                break
             if source_hash is not None and entry.source_hash == source_hash:
                 return uri, DuplicateMatch.IDENTICAL_BYTES
             if text_match is None and entry.content_hash == content_hash:

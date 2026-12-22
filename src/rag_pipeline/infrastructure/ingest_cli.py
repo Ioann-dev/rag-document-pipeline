@@ -14,8 +14,9 @@ from rag_pipeline.domain import (
     RetrievalQuery,
 )
 from rag_pipeline.execution import with_timeout
-from rag_pipeline.infrastructure.config import load_settings
+from rag_pipeline.infrastructure.config import Settings, load_settings
 from rag_pipeline.infrastructure.local import LocalPipeline, build_local_pipeline
+from rag_pipeline.infrastructure.wiring import build_embedder, open_store
 from rag_pipeline.ingestion.report import Disposition, DocumentOutcome, IngestionReport
 
 BANNER = (
@@ -23,6 +24,27 @@ BANNER = (
     "Embeddings, retrieval scores and the answer below are SIMULATED: hashed word counts and\n"
     "extracted text, with no network, API keys, database or language model."
 )
+
+
+def banner_for(settings: Settings) -> str:
+    """Truthful header: says what is real and what is simulated for this configuration."""
+    if settings.embedding_provider == "openai":
+        head = "LOCAL DOCUMENT INGESTION (network enabled: embeddings come from OpenAI)."
+        embeddings = "Embeddings are REAL semantic vectors; the final answer is still SIMULATED."
+    else:
+        head = "LOCAL DOCUMENT INGESTION (offline)."
+        embeddings = "Embeddings are SIMULATED (hashed word counts: lexical, not semantic)."
+    store = (
+        "Chunks are stored in PostgreSQL/pgvector."
+        if settings.store_backend == "postgres"
+        else "Chunks are stored in memory."
+    )
+    return (
+        f"{head} Parsing, normalisation and chunking are real.\n"
+        f"{embeddings} The answer below is extracted text, not a language model.\n{store}"
+    )
+
+
 _MAX_SHOWN_CHARS = 12
 _EXIT_PARTIAL = 2
 _MAX_SKIPPED_SHOWN = 10
@@ -66,10 +88,12 @@ def render_outcome(outcome: DocumentOutcome) -> list[str]:
     return lines
 
 
-def render_report(report: IngestionReport, *, strategy: str, size: int, overlap: int) -> str:
+def render_report(
+    report: IngestionReport, *, strategy: str, size: int, overlap: int, banner: str = BANNER
+) -> str:
     """Format a report: provenance and parsing first, then chunks, then the summary."""
     lines = [
-        BANNER,
+        banner,
         "",
         f"normalization v{report.normalization_version}; chunking {strategy} "
         f"(size={size}, overlap={overlap}; offsets are canonical-text characters)",
@@ -95,19 +119,47 @@ def render_report(report: IngestionReport, *, strategy: str, size: int, overlap:
     return "\n".join(lines)
 
 
-async def _simulated_downstream(pipeline: LocalPipeline, question: str, top_k: int) -> list[str]:
-    results = await pipeline.retriever.retrieve(RetrievalQuery(text=question, top_k=top_k))
+async def _simulated_downstream(
+    pipeline: LocalPipeline, settings: Settings, question: str
+) -> list[str]:
+    results = await pipeline.retriever.retrieve(
+        RetrievalQuery(text=question, top_k=settings.default_top_k)
+    )
+    default_stack = (
+        settings.embedding_provider == "hashing"
+        and settings.store_backend == "memory"
+        and settings.retrieval_mode == "vector"
+        and not settings.rerank
+        and not settings.collapse_duplicates
+    )
+    extras = [
+        name
+        for name, on in (("rerank", settings.rerank), ("dedup", settings.collapse_duplicates))
+        if on
+    ]
+    header = (
+        "== Simulated downstream (hashing embedder + extractive answer) =="
+        if default_stack
+        else f"== Retrieval ({settings.retrieval_mode}{''.join(', ' + e for e in extras)}; "
+        f"{settings.embedding_provider} embeddings, {settings.store_backend} store) "
+        "+ simulated extractive answer =="
+    )
     response = await pipeline.generator.generate(
         GenerationRequest(query=question, contexts=results)
     )
-    lines = ["", "== Simulated downstream (hashing embedder + extractive answer) ==",
-             f"Question: {question}"]  # fmt: skip
+    lines = ["", header, f"Question: {question}"]
     for result in results:
         chunk = result.chunk
         lines.append(
-            f"  {result.rank}. score={result.score:.3f} {chunk.source_uri} "
-            f"[{chunk.start_char}:{chunk.end_char}]"
+            f"  {result.rank}. {result.score_kind.value}={result.score:.4f} {chunk.source_uri} "
+            f"[{chunk.start_char}:{chunk.end_char}] via {result.retriever}"
         )
+        lines += [
+            f"       from {part.retriever}: rank {part.rank}, "
+            f"{part.score_kind.value}={part.score:.4f}"
+            for part in result.components
+        ]
+        lines += [f"       also found in {ref.source_uri}" for ref in result.also_found_in]
     lines += [f"Answer (simulated={response.simulated}):", f"  {response.text}"]
     return lines
 
@@ -132,26 +184,30 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--chunk-overlap", type=int)
     parser.add_argument("--max-chunks", type=int, help="per-document chunk limit")
     parser.add_argument("--show-chunks", type=int, default=3, help="chunk previews per document")
-    parser.add_argument("--query", help="also run a simulated retrieval + answer")
+    parser.add_argument("--query", help="also run retrieval and a simulated extractive answer")
+    parser.add_argument("--store", choices=["memory", "postgres"], help="index backend")
+    parser.add_argument("--mode", choices=["vector", "lexical", "hybrid"], help="retrieval mode")
+    parser.add_argument("--rerank", action="store_true", help="apply the heuristic reranker")
+    parser.add_argument(
+        "--collapse-duplicates", action="store_true", help="collapse identical chunk text"
+    )
     parser.add_argument("--report-json", type=Path, help="write the report as JSON (no overwrite)")
     parser.add_argument("--overwrite", action="store_true", help="allow --report-json to overwrite")
     return parser
 
 
-async def _run(args: argparse.Namespace) -> tuple[str, int]:
-    overrides = {
-        key: value
-        for key, value in {
-            "chunk_strategy": args.strategy,
-            "chunk_size": args.chunk_size,
-            "chunk_overlap": args.chunk_overlap,
-            "max_chunks_per_document": args.max_chunks,
-        }.items()
-        if value is not None
-    }
-    settings = load_settings(**overrides)
-    root, target = _root_and_target(args.path)
-    pipeline = build_local_pipeline(settings, root, preview_chunks=max(args.show_chunks, 0))
+async def _close(resource: object) -> None:
+    """Close a store/embedder if it offers ``close`` or ``aclose``."""
+    for name in ("close", "aclose"):
+        closer = getattr(resource, name, None)
+        if closer is not None:
+            await closer()
+            return
+
+
+async def _ingest_and_render(
+    pipeline: LocalPipeline, settings: Settings, target: str, args: argparse.Namespace
+) -> tuple[str, IngestionReport]:
     discovery = await pipeline.loader.discover(target, recursive=args.recursive)
     report = await with_timeout(
         pipeline.service.ingest(discovery.locations),
@@ -163,15 +219,45 @@ async def _run(args: argparse.Namespace) -> tuple[str, int]:
         strategy=settings.chunk_strategy,
         size=settings.chunk_size,
         overlap=settings.chunk_overlap,
+        banner=banner_for(settings),
     )
     if discovery.skipped_total:
         shown = ", ".join(f"{s.path}: {s.reason}" for s in discovery.skipped[:_MAX_SKIPPED_SHOWN])
         more = ", …" if discovery.skipped_total > _MAX_SKIPPED_SHOWN else ""
         text += f"\n  skipped={discovery.skipped_total} ({shown}{more})"
     if args.query and report.total_chunks:
-        text += "\n".join(
-            ["", *await _simulated_downstream(pipeline, args.query, settings.default_top_k)]
+        text += "\n".join(["", *await _simulated_downstream(pipeline, settings, args.query)])
+    return text, report
+
+
+async def _run(args: argparse.Namespace) -> tuple[str, int]:
+    overrides = {
+        key: value
+        for key, value in {
+            "chunk_strategy": args.strategy,
+            "chunk_size": args.chunk_size,
+            "chunk_overlap": args.chunk_overlap,
+            "max_chunks_per_document": args.max_chunks,
+            "store_backend": args.store,
+            "retrieval_mode": args.mode,
+            "rerank": True if args.rerank else None,
+            "collapse_duplicates": True if args.collapse_duplicates else None,
+        }.items()
+        if value is not None
+    }
+    settings = load_settings(**overrides)
+    root, target = _root_and_target(args.path)
+    embedder = build_embedder(settings)
+    store = await open_store(settings, embedder)
+    try:
+        pipeline = build_local_pipeline(
+            settings, root, preview_chunks=max(args.show_chunks, 0), embedder=embedder, store=store
         )
+        await pipeline.service.restore()
+        text, report = await _ingest_and_render(pipeline, settings, target, args)
+    finally:
+        await _close(store)
+        await _close(embedder)
     if args.report_json:
         _write_json(args.report_json, report, overwrite=args.overwrite)
     return text, (_EXIT_PARTIAL if report.count(Disposition.FAILED) else 0)

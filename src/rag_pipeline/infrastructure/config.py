@@ -3,10 +3,12 @@
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self, cast
 
-from pydantic import Field, ValidationError, model_validator
+from pydantic import Field, SecretStr, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from rag_pipeline.domain import ErrorCode, PipelineException, PipelineStage
+
+_HTTP_URL = r"^https?://[^\s]+$"
 
 
 class Settings(BaseSettings):
@@ -23,6 +25,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="forbid",
         frozen=True,
+        env_ignore_empty=True,
     )
 
     provider: Literal["offline"] = "offline"
@@ -52,6 +55,35 @@ class Settings(BaseSettings):
     max_directory_depth: Annotated[int, Field(ge=0, le=32)] = 8
     document_timeout_seconds: Annotated[float, Field(gt=0, le=600)] = 60.0
 
+    # Phase 3: embeddings. The offline hashing provider is *lexical*; "openai" is semantic,
+    # needs the optional SDK, an API key and an explicit allow_network opt-in.
+    embedding_provider: Literal["hashing", "openai"] = "hashing"
+    allow_network: bool = False
+    openai_api_key: SecretStr | None = None
+    openai_model: Annotated[str, Field(min_length=1, max_length=100)] = "text-embedding-3-small"
+    openai_base_url: Annotated[str, Field(max_length=500, pattern=r"^https?://[^\s]+$")] | None = (
+        None
+    )
+    embedding_request_timeout_seconds: Annotated[float, Field(gt=0, le=120)] = 30.0
+    embedding_max_retries: Annotated[int, Field(ge=0, le=10)] = 3
+    embedding_max_concurrency: Annotated[int, Field(ge=1, le=8)] = 2
+
+    # Phase 3: storage backend
+    store_backend: Literal["memory", "postgres"] = "memory"
+    postgres_dsn: SecretStr | None = None
+    postgres_min_pool_size: Annotated[int, Field(ge=1, le=32)] = 1
+    postgres_max_pool_size: Annotated[int, Field(ge=1, le=64)] = 4
+    postgres_acquire_timeout_seconds: Annotated[float, Field(gt=0, le=120)] = 10.0
+    postgres_statement_timeout_seconds: Annotated[float, Field(gt=0, le=600)] = 30.0
+
+    # Phase 3: retrieval
+    retrieval_mode: Literal["vector", "lexical", "hybrid"] = "vector"
+    hybrid_vector_weight: Annotated[float, Field(gt=0, le=100)] = 1.0
+    hybrid_lexical_weight: Annotated[float, Field(gt=0, le=100)] = 1.0
+    rrf_k: Annotated[int, Field(ge=1, le=1000)] = 60
+    rerank: bool = False
+    collapse_duplicates: bool = False
+
     @model_validator(mode="after")
     def _cross_field_rules(self) -> Self:
         if self.chunk_overlap >= self.chunk_size:
@@ -59,6 +91,20 @@ class Settings(BaseSettings):
             raise ValueError(msg)
         if self.default_top_k > self.max_top_k:
             msg = "default_top_k must not exceed max_top_k"
+            raise ValueError(msg)
+        if self.postgres_min_pool_size > self.postgres_max_pool_size:
+            msg = "postgres_min_pool_size must not exceed postgres_max_pool_size"
+            raise ValueError(msg)
+        if self.embedding_provider == "openai" and not self.allow_network:
+            msg = (
+                "embedding_provider=openai requires allow_network=true (network is off by default)"
+            )
+            raise ValueError(msg)
+        if self.embedding_provider == "openai" and self.openai_api_key is None:
+            msg = "embedding_provider=openai requires openai_api_key"
+            raise ValueError(msg)
+        if self.store_backend == "postgres" and self.postgres_dsn is None:
+            msg = "store_backend=postgres requires postgres_dsn"
             raise ValueError(msg)
         return self
 
@@ -75,9 +121,16 @@ def load_settings(*, env_file: Path | None = None, **overrides: str | int | floa
             return Settings(**cast("dict[str, Any]", overrides))
         return Settings(_env_file=env_file, **cast("dict[str, Any]", overrides))
     except ValidationError as exc:
-        fields = sorted({".".join(str(p) for p in e["loc"]) or "settings" for e in exc.errors()})
+        # Field-level errors name only the field. Cross-field rules (no field in ``loc``) use
+        # this module's own fixed validator messages, which never contain configuration values.
+        problems = sorted(
+            {
+                ".".join(str(p) for p in e["loc"]) or str(e["msg"]).removeprefix("Value error, ")
+                for e in exc.errors()
+            }
+        )
         raise PipelineException.of(
             ErrorCode.CONFIGURATION,
             PipelineStage.CONFIG,
-            f"invalid configuration for: {', '.join(fields)}",
+            f"invalid configuration for: {'; '.join(problems)}",
         ) from exc

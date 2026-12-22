@@ -24,6 +24,8 @@ class ErrorCode(StrEnum):
     CORRUPTED = "corrupted"
     EMPTY = "empty"
     DEPENDENCY_MISSING = "dependency_missing"
+    AUTHENTICATION = "authentication"
+    RATE_LIMITED = "rate_limited"
 
 
 class PipelineStage(StrEnum):

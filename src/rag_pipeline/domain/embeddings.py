@@ -1,14 +1,46 @@
 """Embedding vector contract."""
 
 import math
+from enum import StrEnum
 from typing import Annotated, Self
 
 from pydantic import Field, field_validator, model_validator
 
 from rag_pipeline.domain.errors import ErrorCode, PipelineException, PipelineStage
-from rag_pipeline.domain.primitives import MAX_EMBEDDING_DIMENSIONS, DomainModel, ModelId
+from rag_pipeline.domain.primitives import (
+    MAX_EMBEDDING_DIMENSIONS,
+    ComponentName,
+    DomainModel,
+    ModelId,
+)
 
 FiniteFloat = Annotated[float, Field(allow_inf_nan=False)]
+
+
+class EmbeddingKind(StrEnum):
+    """What an embedding space can and cannot capture."""
+
+    LEXICAL_OFFLINE = "lexical_offline"  # hashed word counts: word overlap only, no semantics
+    SEMANTIC = "semantic"  # produced by a learned embedding model
+
+
+class EmbeddingSpace(DomainModel):
+    """Identity of an embedding space. Vectors from different spaces must never be compared.
+
+    ``vector_model_id`` is what is stamped on every :class:`EmbeddingVector`; together with
+    the vector length it forms the compatibility key used by the stores.
+    """
+
+    provider: ComponentName
+    model: ModelId
+    dimensions: Annotated[int, Field(ge=1, le=MAX_EMBEDDING_DIMENSIONS)]
+    kind: EmbeddingKind
+    vector_model_id: ModelId
+
+    @property
+    def identifier(self) -> str:
+        """Stable human-readable identifier, e.g. ``openai/text-embedding-3-small/256``."""
+        return f"{self.provider}/{self.model}/{self.dimensions}"
 
 
 class EmbeddingVector(DomainModel):

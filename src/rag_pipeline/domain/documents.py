@@ -304,6 +304,8 @@ class DocumentChunk(DomainModel):
     page_start: Annotated[int, Field(ge=1)] | None = None
     page_end: Annotated[int, Field(ge=1)] | None = None
     section: Annotated[tuple[HeadingLabel, ...], Field(max_length=6)] = ()
+    media_type: str | None = None
+    metadata: DocumentMetadata = Field(default_factory=DocumentMetadata)
 
     @model_validator(mode="after")
     def _positions_and_identity_are_consistent(self) -> Self:
@@ -354,6 +356,8 @@ class DocumentChunk(DomainModel):
             page_start=page_start,
             page_end=page_end,
             section=section,
+            media_type=document.source.media_type,
+            metadata=document.metadata,
         )
 
     def matches(self, document: Document) -> bool:

@@ -5,7 +5,7 @@ This repository's own source code is © 2026 Ioann Serediuk. All rights reserved
 The package built from this repository contains only that source code; it does **not**
 bundle or redistribute the dependencies below. They are installed separately by `uv`
 from PyPI under their own licenses, which remain the property of their respective
-authors. Versions are those pinned in `uv.lock` at Phase 2.
+authors. Versions are those pinned in `uv.lock` at Phase 3.
 
 ## Runtime dependencies
 
@@ -31,6 +31,34 @@ Installed only when requested; never bundled in this package.
 
 `lxml` wheels bundle libxml2/libxslt (MIT) and other components under their own licenses;
 consult the lxml distribution metadata if you redistribute an environment containing it.
+
+## Optional runtime dependencies for Phase 3 (extras `postgres`, `openai`)
+
+| Package | Version | License | Extra |
+| --- | --- | --- | --- |
+| psycopg | 3.3.10 | LGPL-3.0-only | `postgres` |
+| psycopg-binary | 3.3.10 | LGPL-3.0-only | `postgres` |
+| psycopg-pool | 3.3.4 | LGPL-3.0-only | `postgres` |
+| openai | 3.74.1 | Apache-2.0 | `openai` |
+| httpx2 | 2.18.1 | BSD-3-Clause | `openai` |
+| httpcore2 | 2.18.1 | BSD-3-Clause | `openai` |
+| h11 | 0.16.0 | MIT | `openai` |
+| anyio | 4.16.0 | MIT | `openai` |
+| idna | 3.22 | BSD-3-Clause | `openai` |
+| sniffio | 1.3.1 | MIT OR Apache-2.0 | `openai` |
+| jiter | 0.21.0 | MIT | `openai` |
+| truststore | 0.10.5 | MIT | `openai` |
+
+`psycopg` is licensed under the GNU LGPL v3. This repository does not bundle or modify it; it is
+installed separately by the user and used through its public API as a dynamically imported
+library. If you redistribute an environment containing psycopg, you must comply with the LGPL
+(provide its license text and source, and allow relinking/replacement).
+
+## Container image (development only)
+
+`docker/compose.pgvector.yaml` references `pgvector/pgvector:pg16` (PostgreSQL License for
+PostgreSQL; pgvector under the PostgreSQL License). The image is pulled by Docker on the user's
+machine and is not distributed with this repository.
 
 ## Development-only dependencies (not distributed)
 

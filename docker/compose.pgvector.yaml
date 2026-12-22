@@ -1,0 +1,45 @@
+# Isolated, local-only PostgreSQL + pgvector for development and integration tests.
+#
+#   export RAG_PG_PASSWORD="$(openssl rand -hex 16)"     # required; nothing is hard-coded
+#   docker compose -f docker/compose.pgvector.yaml up -d --wait
+#   export RAG_POSTGRES_DSN="postgresql://rag:${RAG_PG_PASSWORD}@127.0.0.1:55432/rag"
+#   ...
+#   docker compose -f docker/compose.pgvector.yaml down -v   # also deletes the data volume
+#
+# Everything here is namespaced (project, container, network, volume are all prefixed
+# "rag-pipeline-pgvector"/"rag_pgvector") so it cannot collide with or modify other projects.
+# The published port is bound to 127.0.0.1 only. Data is disposable development data.
+name: rag-pipeline-pgvector
+
+services:
+  postgres:
+    # Multi-architecture index digest of pgvector/pgvector:pg16 (PostgreSQL 16 + pgvector).
+    # Override with RAG_PGVECTOR_IMAGE to test another version; see docs/database.md.
+    image: ${RAG_PGVECTOR_IMAGE:-pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30}
+    container_name: rag-pipeline-pgvector-db
+    environment:
+      POSTGRES_USER: rag
+      POSTGRES_PASSWORD: ${RAG_PG_PASSWORD:?set RAG_PG_PASSWORD to a random value}
+      POSTGRES_DB: rag
+    ports:
+      - "127.0.0.1:${RAG_PG_PORT:-55432}:5432"
+    volumes:
+      - rag_pgvector_data:/var/lib/postgresql/data
+    networks:
+      - rag_pgvector_net
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rag -d rag"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  rag_pgvector_data:
+    name: rag_pgvector_data
+
+networks:
+  rag_pgvector_net:
+    name: rag_pgvector_net

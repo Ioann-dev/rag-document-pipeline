@@ -1,4 +1,4 @@
-# Architecture (Phases 1-2)
+# Architecture (Phases 1-3)
 
 Phase 2 adds real local ingestion on top of the Phase 1 contracts; see
 [ingestion.md](ingestion.md) for formats, normalisation, chunking, identity and security detail.
@@ -144,3 +144,65 @@ flowchart TB
   chunker and embedder settings; changing any of them re-indexes.
 - `infrastructure/offline.py` (Phase 1 `ingest_locations`) is kept for compatibility and the
   Phase 1 demo; `IngestionService` supersedes it for local files.
+
+## Phase 3 additions
+
+Details: [retrieval.md](retrieval.md) (embedding spaces, scores, fusion, evaluation) and
+[database.md](database.md) (schema, migrations, atomic indexing).
+
+```mermaid
+flowchart TB
+    subgraph indexing
+        SVC[IngestionService] -->|prepare: concurrent| EMB[EmbeddingProvider]
+        SVC -->|commit: in order| ST{{VectorStore capabilities}}
+    end
+    subgraph embeddings
+        EMB --> HASH[hashing: lexical_offline]
+        EMB --> OAI[openai: semantic, optional]
+    end
+    subgraph storage
+        ST --> MEM[InMemoryVectorStore<br/>cosine, BM25, filters]
+        ST --> PG[PostgresVectorStore<br/>DocumentIndex + TextSearchStore]
+        PG --> DB[(PostgreSQL + pgvector)]
+    end
+    subgraph retrieval
+        RT[BoundedRetriever] --> DD[DuplicateAware] --> RR[Reranking] --> HY[Hybrid RRF]
+        HY --> VR[VectorRetriever] --> ST
+        HY --> LR[LexicalRetriever] --> ST
+    end
+```
+
+### Capabilities, not subclasses
+
+Stores are described by three structural protocols so each backend implements only what it can:
+
+| Protocol | Methods | In-memory | PostgreSQL |
+| --- | --- | --- | --- |
+| `VectorStore` | `upsert`, `search`, `delete_*`, `count` | yes | yes (`upsert` is unsupported: chunks need their document) |
+| `TextSearchStore` | `search_text` | BM25 | `ts_rank` |
+| `DocumentIndex` | `index_document`, `delete_source`, `list_sources` | no | yes (atomic) |
+
+`IngestionService` picks the write path from the store's capabilities: a `DocumentIndex` is
+written atomically in one call (and its state is restored on start-up); any other store uses
+the Phase 2 write-new-then-delete-old path with compensating rollback.
+
+### Decisions and trade-offs
+
+- **Embedding space is a first-class value.** A store is bound to one space; comparisons across
+  models raise; the pipeline fingerprint includes the embedder. Cost: switching embedders means
+  re-indexing, which is the honest behaviour.
+- **Lexical and semantic are labelled, not blurred.** `EmbeddingKind` travels with the space, the
+  CLI banner states which is in use, and the evaluation report carries a disclaimer.
+- **Ranks, not scores, are fused.** RRF avoids normalising BM25 against cosine; the cost is
+  discarding score magnitude.
+- **Filters live in the store.** Applying them before ranking (SQL `WHERE`) keeps `top_k`
+  honest; the in-memory store shares one predicate with the SQL builder, and parity tests pin it.
+- **Limits only at the outermost retriever.** Internal candidate pools are not user requests.
+- **SQL is built in a pure module** (`storage/postgres/sql.py`): every value is a bound parameter
+  and the builders are unit-tested without a database; behaviour is verified against a real one.
+- **Exact search over approximate.** No ANN index: results are deterministic and comparable to the
+  reference at the price of O(n) scans.
+- **Registry stays in memory, state lives in PostgreSQL.** `restore()` rebuilds the cache; the
+  database is the source of truth, which keeps the Phase 2 service API unchanged.
+- **Optional dependencies behind guarded imports**, as in Phase 2: a missing `psycopg` or `openai`
+  is a typed `dependency_missing` error, never an import failure of the core package.

@@ -5,7 +5,14 @@ import re
 from collections import Counter
 from collections.abc import Sequence
 
-from rag_pipeline.domain import EmbeddingVector, ErrorCode, PipelineException, PipelineStage
+from rag_pipeline.domain import (
+    EmbeddingKind,
+    EmbeddingSpace,
+    EmbeddingVector,
+    ErrorCode,
+    PipelineException,
+    PipelineStage,
+)
 
 _TOKEN = re.compile(r"\w+")
 
@@ -31,6 +38,17 @@ class HashingEmbeddingProvider:
     def model_id(self) -> str:
         """Model identifier stamped on vectors."""
         return self._model_id
+
+    @property
+    def space(self) -> EmbeddingSpace:
+        """A *lexical* offline space: similarity reflects shared words, never meaning."""
+        return EmbeddingSpace(
+            provider="hashing",
+            model=self._model_id,
+            dimensions=self._dimensions,
+            kind=EmbeddingKind.LEXICAL_OFFLINE,
+            vector_model_id=self._model_id,
+        )
 
     @property
     def dimensions(self) -> int:

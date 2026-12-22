@@ -10,13 +10,14 @@ from rag_pipeline.chunking import (
     SentenceChunker,
     TextChunker,
 )
-from rag_pipeline.embeddings import EmbeddingProvider, HashingEmbeddingProvider
+from rag_pipeline.embeddings import EmbeddingProvider
 from rag_pipeline.generation import ExtractiveGenerationProvider, GenerationProvider
 from rag_pipeline.infrastructure.config import Settings
+from rag_pipeline.infrastructure.wiring import build_embedder, build_retriever
 from rag_pipeline.ingestion import LocalFileLoader
 from rag_pipeline.ingestion.service import IngestionLimits, IngestionService
 from rag_pipeline.processing import ParserLimits, build_default_parser
-from rag_pipeline.retrieval import Retriever, VectorRetriever
+from rag_pipeline.retrieval import Retriever
 from rag_pipeline.storage import InMemoryVectorStore, VectorStore
 
 
@@ -60,19 +61,26 @@ class LocalPipeline:
 
 
 def build_local_pipeline(
-    settings: Settings, root: str | os.PathLike[str], *, preview_chunks: int = 0
+    settings: Settings,
+    root: str | os.PathLike[str],
+    *,
+    preview_chunks: int = 0,
+    embedder: EmbeddingProvider | None = None,
+    store: VectorStore | None = None,
 ) -> LocalPipeline:
-    """Wire the local loader, real parsers and chunkers to the offline fake embedder/store."""
+    """Wire the local loader, real parsers and chunkers to an embedder and a store.
+
+    Defaults are the offline hashing embedder and in-memory store; pass an already-opened
+    ``store`` (see :func:`rag_pipeline.infrastructure.wiring.open_store`) for PostgreSQL.
+    """
     loader = LocalFileLoader(
         root,
         max_bytes=settings.max_document_bytes,
         max_files=settings.max_batch_files,
         max_depth=settings.max_directory_depth,
     )
-    embedder = HashingEmbeddingProvider(
-        dimensions=settings.embedding_dimensions, max_batch_size=settings.embedding_batch_size
-    )
-    store = InMemoryVectorStore()
+    embedder = embedder or build_embedder(settings)
+    store = store if store is not None else InMemoryVectorStore()
     service = IngestionService(
         loader=loader,
         parser=build_default_parser(parser_limits(settings)),
@@ -96,11 +104,6 @@ def build_local_pipeline(
         service=service,
         embedder=embedder,
         store=store,
-        retriever=VectorRetriever(
-            embedder,
-            store,
-            max_query_chars=settings.max_query_chars,
-            max_top_k=settings.max_top_k,
-        ),
+        retriever=build_retriever(settings, embedder, store),
         generator=ExtractiveGenerationProvider(),
     )

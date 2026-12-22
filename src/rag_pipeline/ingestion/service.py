@@ -35,7 +35,7 @@ from rag_pipeline.ingestion.report import (
     IngestionReport,
 )
 from rag_pipeline.processing import NORMALIZATION_VERSION, DocumentParser
-from rag_pipeline.storage import VectorStore
+from rag_pipeline.storage import DocumentIndex, VectorStore
 
 logger = logging.getLogger("rag_pipeline.ingestion")
 _WORD = re.compile(r"\w")
@@ -148,11 +148,27 @@ class IngestionService:
     async def remove(self, source_uri: str) -> bool:
         """Remove a source's chunks from the index and registry. ``False`` if unknown."""
         entry = self._registry.get(source_uri)
+        if isinstance(self._store, DocumentIndex):
+            removed = await self._store.delete_source(source_uri)
+            self._registry.remove(source_uri)
+            return entry is not None or removed > 0
         if entry is None:
             return False
         await self._store.delete_chunks(entry.chunk_ids)
         self._registry.remove(source_uri)
         return True
+
+    async def restore(self) -> int:
+        """Load ingestion state from a persistent store so repeat runs stay idempotent.
+
+        Returns the number of sources restored; 0 for stores that do not persist state.
+        """
+        if not isinstance(self._store, DocumentIndex):
+            return 0
+        sources = await self._store.list_sources()
+        for source in sources:
+            self._registry.put(source)
+        return len(sources)
 
     # -- prepare (concurrent, read-only with respect to the index) ---------------------------
 
@@ -262,8 +278,42 @@ class IngestionService:
     async def _write(
         self, prepared: _Prepared, document: Document, previous: RegistryEntry | None
     ) -> None:
-        """Upsert new chunks, then drop stale ones; roll back newly added chunks on failure."""
+        """Index ``document``. Transactional stores are atomic; others use write-then-delete."""
         new_ids = tuple(chunk.chunk_id for chunk in prepared.chunks)
+        if isinstance(self._store, DocumentIndex):
+            await self._write_transactional(self._store, prepared, document)
+        else:
+            await self._write_compensating(prepared, document, new_ids, previous)
+        self._record_indexed(prepared, document)
+
+    async def _write_transactional(
+        self, store: DocumentIndex, prepared: _Prepared, document: Document
+    ) -> None:
+        """One atomic call: on any failure the store keeps (or restores) the previous state."""
+        try:
+            await store.index_document(
+                document, prepared.chunks, prepared.vectors, fingerprint=self._fingerprint
+            )
+        except (PipelineException, asyncio.CancelledError):
+            raise
+        except Exception as exc:
+            raise PipelineException.of(
+                ErrorCode.PROVIDER_FAILURE,
+                PipelineStage.STORE,
+                f"index write failed ({type(exc).__name__})",
+                retryable=True,
+                source_uri=document.source.uri,
+                document_id=document.document_id,
+            ) from None
+
+    async def _write_compensating(
+        self,
+        prepared: _Prepared,
+        document: Document,
+        new_ids: tuple[str, ...],
+        previous: RegistryEntry | None,
+    ) -> None:
+        """Upsert new chunks, then drop stale ones; roll back newly added chunks on failure."""
         old_ids = previous.chunk_ids if previous is not None else ()
         added_only = [cid for cid in new_ids if cid not in set(old_ids)]
         try:
@@ -287,6 +337,9 @@ class IngestionService:
                 source_uri=document.source.uri,
                 document_id=document.document_id,
             ) from None
+
+    def _record_indexed(self, prepared: _Prepared, document: Document) -> None:
+        new_ids = tuple(chunk.chunk_id for chunk in prepared.chunks)
         self._registry.put(
             RegistryEntry(
                 source_uri=document.source.uri,

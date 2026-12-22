@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
-from rag_pipeline.domain import EmbeddingVector
+from rag_pipeline.domain import EmbeddingSpace, EmbeddingVector
 
 
 @runtime_checkable
@@ -13,6 +13,11 @@ class EmbeddingProvider(Protocol):
     @property
     def model_id(self) -> str:
         """Identifier stamped on every vector this provider produces."""
+        ...
+
+    @property
+    def space(self) -> EmbeddingSpace:
+        """The embedding space (provider, model, dimensions, kind) of produced vectors."""
         ...
 
     @property
