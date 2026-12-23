@@ -1,4 +1,4 @@
-# Performance (Phase 5)
+# Performance
 
 Reproducible local benchmarks for the **offline** parts of the system. They say how expensive the
 pipeline stages and the HTTP layer are on one machine. They do **not** measure real LLM or

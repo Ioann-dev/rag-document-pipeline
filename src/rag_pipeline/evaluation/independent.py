@@ -1,9 +1,10 @@
 """``independent-v1``: a second, separate evaluation suite.
 
-It has its own corpus (nothing shared with the Phase 3/4 documents) and was written after the
-evidence policy and its defaults were fixed; no threshold was adjusted to it. It adds the
-situations the first dataset lacks: paraphrases, ambiguous questions, **conflicting evidence**
-and **keyword decoys** (one that the stop-word guard can see and one padded to evade it).
+It has its own corpus (nothing shared with the default or abstention documents) and was
+written after the evidence policy and its defaults were fixed; no threshold was adjusted to
+it. It adds the situations the first dataset lacks: paraphrases, ambiguous questions,
+**conflicting evidence** and **keyword decoys** (one that the stop-word guard can see and
+one padded to evade it).
 
 It is small on purpose (tens of cases). It checks mechanism and exposes blind spots; it does not
 estimate real-world quality, and it was written by the same author as the system under test.

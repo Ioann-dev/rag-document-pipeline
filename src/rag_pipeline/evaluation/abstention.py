@@ -57,7 +57,7 @@ class AbstentionCase(DomainModel):
 
 
 class AbstentionDataset(DomainModel):
-    """Corpus (the Phase 3 corpus plus one decoy) and cases."""
+    """Corpus (the default corpus plus one decoy) and cases."""
 
     documents: tuple[EvalDocument, ...]
     cases: tuple[AbstentionCase, ...]
@@ -246,7 +246,7 @@ _CASES: tuple[tuple[str, str, str, str, tuple[tuple[str, str], ...]], ...] = (
 
 
 def abstention_dataset() -> AbstentionDataset:
-    """The Phase 3 corpus plus a keyword-stuffed decoy, with held-out and adversarial cases."""
+    """The default corpus plus a keyword-stuffed decoy, with held-out and adversarial cases."""
     base = default_dataset()
     cases = [
         AbstentionCase(

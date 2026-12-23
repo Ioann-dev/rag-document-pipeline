@@ -1,7 +1,10 @@
-# Architecture (Phases 1-5)
+# Architecture
 
-Phase 2 adds real local ingestion on top of the Phase 1 contracts; see
-[ingestion.md](ingestion.md) for formats, normalisation, chunking, identity and security detail.
+The system is layered: pure domain contracts, protocols for every collaborator, adapters behind
+them, and thin application layers (CLI, API) that wire everything. This page covers the layers
+and design decisions; [ingestion.md](ingestion.md), [retrieval.md](retrieval.md),
+[database.md](database.md), [generation.md](generation.md), [api.md](api.md) and
+[docker.md](docker.md) hold the detail, and the decisions are recorded in [adr/](adr/README.md).
 
 ## Layering
 
@@ -72,13 +75,13 @@ top-k, query length, output tokens, timeout and concurrency. Enforcement points:
 - **Identity includes the source URI**: the same text under two URIs is two documents, which
   preserves provenance but means deduplication is a later concern.
 - **Character offsets, not tokens**: simple and exact for citations; token-aware chunking
-  arrives with real tokenisers.
+  would need a real tokeniser and is future work.
 - **Brute-force store**: correct and deterministic (ties break on chunk id), deliberately not
-  scalable; PostgreSQL/pgvector replaces it in Phase 3 behind the same protocol.
+  scalable; PostgreSQL/pgvector replaces it behind the same protocol.
 - **Fail-fast settings**: unknown `.env` keys are rejected so typos cannot silently leave a
   safeguard at its default.
 
-## Phase 2 additions
+## Ingestion
 
 ```mermaid
 flowchart TB
@@ -120,8 +123,8 @@ flowchart TB
 ### What changed in the domain
 
 - `Document` gained `source_hash` (raw bytes), `structure` (`StructureSpan`s) and `warnings`.
-  `content_hash` is still exactly the SHA-256 of `Document.content`, so every Phase 1
-  invariant, identifier and test is unchanged; the new fields all default to empty.
+  `content_hash` is still exactly the SHA-256 of `Document.content`, so every
+  invariant and identifier is unchanged; the newer fields all default to empty.
 - `DocumentChunk` and `Citation` gained optional `page_start`, `page_end` and `section`.
 - `ErrorCode` gained `access_denied`, `encrypted`, `corrupted`, `empty`, `dependency_missing`.
 - `VectorStore` gained `delete_chunks`, which makes write-new-then-delete-old revisions possible
@@ -142,10 +145,10 @@ flowchart TB
   assembling blocks.
 - **Fingerprinted idempotence.** "Unchanged" means same document *and* same normalisation,
   chunker and embedder settings; changing any of them re-indexes.
-- `infrastructure/offline.py` (Phase 1 `ingest_locations`) is kept for compatibility and the
-  Phase 1 demo; `IngestionService` supersedes it for local files.
+- `infrastructure/offline.py` (`ingest_locations`) is kept for the offline demo;
+  `IngestionService` supersedes it for local files.
 
-## Phase 3 additions
+## Embeddings, storage and retrieval
 
 Details: [retrieval.md](retrieval.md) (embedding spaces, scores, fusion, evaluation) and
 [database.md](database.md) (schema, migrations, atomic indexing).
@@ -184,7 +187,7 @@ Stores are described by three structural protocols so each backend implements on
 
 `IngestionService` picks the write path from the store's capabilities: a `DocumentIndex` is
 written atomically in one call (and its state is restored on start-up); any other store uses
-the Phase 2 write-new-then-delete-old path with compensating rollback.
+the write-new-then-delete-old path with compensating rollback.
 
 ### Decisions and trade-offs
 
@@ -203,11 +206,11 @@ the Phase 2 write-new-then-delete-old path with compensating rollback.
 - **Exact search over approximate.** No ANN index: results are deterministic and comparable to the
   reference at the price of O(n) scans.
 - **Registry stays in memory, state lives in PostgreSQL.** `restore()` rebuilds the cache; the
-  database is the source of truth, which keeps the Phase 2 service API unchanged.
-- **Optional dependencies behind guarded imports**, as in Phase 2: a missing `psycopg` or `openai`
+  database is the source of truth, which keeps the service API unchanged.
+- **Optional dependencies behind guarded imports**, as in ingestion: a missing `psycopg` or `openai`
   is a typed `dependency_missing` error, never an import failure of the core package.
 
-## Phase 4 additions
+## RAG orchestration, providers and API
 
 Details: [generation.md](generation.md) (orchestration, grounding, abstention, providers) and
 [api.md](api.md) (HTTP boundaries and security).
@@ -237,9 +240,9 @@ flowchart TB
         OA --> RS
         AN --> RS
     end
-    TM --> ING[IngestionService - Phase 2/3]
+    TM --> ING[IngestionService]
     LIM --> RP
-    RP --> RET[Retriever stack - Phase 3]
+    RP --> RET[Retriever stack]
     RP --> gen
     ING --> ST[(Store)]
     RET --> ST
@@ -270,9 +273,9 @@ flowchart TB
 - **Bounded everything.** Request bodies, uploads, queue, workers, per-task and per-request
   deadlines, concurrent queries; overload is a fast, retryable 503 rather than unbounded buffering.
 - **Optional dependencies behind extras** (`api`, `anthropic`, `openai`, `postgres`, ...): the
-  core package and every Phase 1-3 demo still work with none of them installed.
+  core package and every offline demo still work with none of them installed.
 
-## Phase 5 additions
+## Operations: admission control, observability and evaluation
 
 Details: [evaluation.md](evaluation.md), [observability.md](observability.md),
 [performance.md](performance.md), [threat-model.md](threat-model.md) and [../SECURITY.md](../SECURITY.md).

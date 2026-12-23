@@ -11,7 +11,7 @@ from rag_pipeline.generation import (
     OpenAIResponsesProvider,
     RetryPolicy,
 )
-from rag_pipeline.infrastructure.config import Settings
+from rag_pipeline.infrastructure.config import Settings, required
 from rag_pipeline.rag import ContextBudget, EvidencePolicy, RagObserver, RagPipeline
 from rag_pipeline.retrieval import (
     BoundedRetriever,
@@ -36,9 +36,8 @@ def build_embedder(
     if settings.embedding_provider == "openai":
         from rag_pipeline.embeddings.openai import OpenAIEmbeddingProvider  # noqa: PLC0415
 
-        assert settings.openai_api_key is not None  # noqa: S101 - enforced by Settings
         provider = OpenAIEmbeddingProvider(
-            api_key=settings.openai_api_key,
+            api_key=required(settings.openai_api_key, "RAG_OPENAI_API_KEY"),
             model=settings.openai_model,
             dimensions=settings.embedding_dimensions,
             base_url=settings.openai_base_url,
@@ -59,9 +58,9 @@ async def open_store(settings: Settings, embedder: EmbeddingProvider) -> VectorS
     if settings.store_backend == "postgres":
         from rag_pipeline.storage.postgres import PostgresVectorStore  # noqa: PLC0415
 
-        assert settings.postgres_dsn is not None  # noqa: S101 - enforced by Settings
+        dsn = required(settings.postgres_dsn, "RAG_POSTGRES_DSN")
         return await PostgresVectorStore(
-            settings.postgres_dsn,
+            dsn,
             embedder.space,
             min_pool_size=settings.postgres_min_pool_size,
             max_pool_size=settings.postgres_max_pool_size,
@@ -121,18 +120,16 @@ def build_generator(
         on_retry=on_retry,
     )
     if settings.generation_provider == "openai":
-        assert settings.openai_api_key is not None  # noqa: S101 - enforced by Settings
         return OpenAIResponsesProvider(
-            api_key=settings.openai_api_key,
+            api_key=required(settings.openai_api_key, "RAG_OPENAI_API_KEY"),
             model=settings.openai_generation_model,
             base_url=settings.openai_base_url,
             policy=policy,
             max_concurrency=settings.generation_max_concurrency,
         )
     if settings.generation_provider == "anthropic":
-        assert settings.anthropic_api_key is not None  # noqa: S101 - enforced by Settings
         return AnthropicMessagesProvider(
-            api_key=settings.anthropic_api_key,
+            api_key=required(settings.anthropic_api_key, "RAG_ANTHROPIC_API_KEY"),
             model=settings.anthropic_model,
             base_url=settings.anthropic_base_url,
             policy=policy,

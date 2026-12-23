@@ -1,4 +1,4 @@
-# Embeddings and retrieval (Phase 3)
+# Embeddings and retrieval
 
 How chunks become vectors, how they are retrieved, how rankings are fused, and what each score
 means. Everything here runs offline by default; the OpenAI provider and PostgreSQL are opt-in.
@@ -181,7 +181,7 @@ MRR@5 0.807; vector MRR@5 0.755; hybrid Hit@5 0.944, MRR@5 0.819.
 
 ## From retrieval to an answer: evidence acceptance
 
-Retrieval always returns *something*, so Phase 4 adds a score-kind-aware acceptance step between
+Retrieval always returns *something*, so the RAG pipeline adds a score-kind-aware acceptance step between
 retrieval and generation (cosine thresholds, BM25/`ts_rank` coverage plus *relative* score, RRF
 judged by its components, never one global threshold). See [generation.md](generation.md) for the
 rules, the abstention evaluation (including the cases it fails) and the calibration warning.

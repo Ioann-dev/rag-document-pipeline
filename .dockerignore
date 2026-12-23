@@ -1,0 +1,18 @@
+# Deny by default: only what the Dockerfile COPYs is allowed into the build context.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+!src/**
+
+# Even inside the allowed directories, never send caches or bytecode.
+**/__pycache__
+**/*.py[cod]
+**/.mypy_cache
+**/.pytest_cache
+**/.ruff_cache
+**/.coverage*
+**/.DS_Store
+**/.env
+**/.env.*

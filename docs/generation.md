@@ -1,4 +1,4 @@
-# Generation, grounding and abstention (Phase 4)
+# Generation, grounding and abstention
 
 How a question becomes a cited answer, when the system refuses to answer, and what the checks do
 and do **not** guarantee.
@@ -48,7 +48,7 @@ failures raise errors.
 
 ## Evidence acceptance (abstention)
 
-Phase 3 showed that vector and hybrid retrieval return *something* for every query. The evidence
+Retrieval evaluation showed that vector and hybrid retrieval return *something* for every query. The evidence
 policy decides whether what came back is good enough to answer from. There is deliberately **no
 single threshold**, because the score kinds are not comparable:
 
@@ -99,7 +99,7 @@ What is **not** solved, by design of the policy and reported as failures:
 - paraphrases (`p01`–`p04`): a lexical embedder cannot match meaning, so they are refused;
 - an on-topic question the corpus does not answer (`a04`, "tidal range … in meters"): its words
   *are* in the corpus, so the policy accepts it;
-- keyword stuffing (`d01`, `d02`): Phase 4 accepted both; the Phase 5 keyword-list guard now
+- keyword stuffing (`d01`, `d02`): the original policy accepted both; the keyword-list guard now
   rejects the long stop-word-free decoy chunk (1 of 2 fixed) but not a short fragment of it nor a
   decoy padded with stop-words, which still contaminates evidence;
 - true ambiguity: the policy cannot tell that a question is ambiguous.

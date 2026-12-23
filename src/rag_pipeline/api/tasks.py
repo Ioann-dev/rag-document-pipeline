@@ -156,7 +156,8 @@ class TaskManager:
 
     async def _run(self, record: _Record) -> None:
         job, record.job = record.job, None
-        assert job is not None  # noqa: S101 - set at construction, cleared once
+        if job is None:  # already started or cancelled: nothing to run
+            return
         record.status, record.started = "running", _now()
         try:
             outcome = await asyncio.wait_for(job(), self._timeout)

@@ -1,4 +1,4 @@
-# HTTP API (Phase 4)
+# HTTP API
 
 An optional FastAPI application over the RAG pipeline. It is a **single-tenant reference
 application**: one shared index, one static bearer token, no users, roles, quotas or per-tenant
@@ -24,7 +24,7 @@ flowchart LR
     subgraph app["Application (single tenant)"]
         UP[Upload: sanitised name,<br/>bounded private temp file]
         Q[(Bounded task queue<br/>N workers, deadlines)]
-        ING[IngestionService<br/>Phase 2 loader, parsers, limits]
+        ING[IngestionService<br/>loader, parsers, limits]
         SR[Search / Query handlers<br/>bounded concurrency]
         RP[RagPipeline]
     end
@@ -102,7 +102,7 @@ never a client 401) → 502. `busy` and `queue_full` are 503 with `Retry-After`.
 | Authentication | bearer token on every `/api/v1` route; SHA-256 digests compared with `hmac.compare_digest` (equal length, constant time); app refuses to start without a ≥16-char token | `TestAuthentication` |
 | Network exposure | binds `127.0.0.1` by default; any non-loopback host is refused unless `RAG_API_ALLOW_NON_LOOPBACK=true`; no TLS here: terminate it at a proxy | `TestBindingRules` |
 | Body size | per-route limits enforced by ASGI middleware via `Content-Length` *and* while streaming (chunked bodies); one 413 envelope | `TestBodyAndUploadLimits` |
-| Uploads | stored content-only: basename sanitised (`[A-Za-z0-9._-]`), hidden/unsupported names refused, private `0600` temp file with a random name, size-capped while streaming; then the **Phase 2** loader (root confinement, signature check), parsers and limits | `TestUploadsAndTheDocumentLifecycle` |
+| Uploads | stored content-only: basename sanitised (`[A-Za-z0-9._-]`), hidden/unsupported names refused, private `0600` temp file with a random name, size-capped while streaming; then the ingestion loader (root confinement, signature check), parsers and limits | `TestUploadsAndTheDocumentLifecycle` |
 | Temp files | removed on success, failure, cancellation and shutdown; the staging directory is deleted at shutdown | `test_shutdown_cancels…`, subprocess test |
 | Queues and concurrency | fixed worker pool, bounded queue (full → 503), per-task deadline, bounded concurrent queries (excess → 503) | `TestBackgroundTasks`, concurrency tests |
 | Cancellation | shutdown refuses new work, cancels queued tasks, gives running ones a grace period, then cancels; PostgreSQL work rolls back | cancellation tests (memory and real PostgreSQL) |
@@ -110,7 +110,7 @@ never a client 401) → 502. `busy` and `queue_full` are 503 with `Retry-After`.
 | Admission | in-flight cap, per-peer rate limit, auth-failure lockout, response cap (above) | `TestRateLimiting`, `TestAuthenticationLockout`, `TestMiddlewareLimits` |
 | Responses | `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Request-ID` | `test_every_response_is_hardened…` |
 
-### Admission control (Phase 5)
+### Admission control
 
 Applied by the ASGI middleware before authentication, in this order:
 
@@ -152,5 +152,5 @@ that is missing or not migrated makes startup fail cleanly with a configuration 
   process per database; there is no cross-process task queue or catalogue sync.
 - `document_id` identifies a revision; deleting it removes the whole source.
 - Upload size is bounded but a hostile document can still stress the in-process parsers
-  (see the Phase 2 security notes: this is not a sandbox).
+  (see [ingestion.md](ingestion.md#security-model): this is not a sandbox).
 - No streaming responses, no CORS, no pagination cursors (offset only), no frontend.

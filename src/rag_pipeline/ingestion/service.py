@@ -252,8 +252,9 @@ class IngestionService:
             return self._failed(prepared)
         uri = document.source.uri
         previous = self._registry.get(uri)
-        if self._registry.is_current(uri, document.document_id, self._fingerprint):
-            assert previous is not None  # noqa: S101 - is_current implies an entry exists
+        if previous is not None and self._registry.is_current(
+            uri, document.document_id, self._fingerprint
+        ):
             return self._outcome(
                 prepared,
                 Disposition.UNCHANGED,
@@ -390,7 +391,10 @@ class IngestionService:
         chunk_count: int,
     ) -> DocumentOutcome:
         document = prepared.document
-        assert document is not None  # noqa: S101 - only called for parsed documents
+        if document is None:
+            raise PipelineException.of(
+                ErrorCode.INTERNAL, PipelineStage.PIPELINE, "internal error: no parsed document"
+            )
         uri = document.source.uri
         duplicate = self._registry.find_duplicate(
             uri, source_hash=document.source_hash, content_hash=document.content_hash

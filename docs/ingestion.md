@@ -1,11 +1,13 @@
-# Document ingestion (Phase 2)
+# Document ingestion
 
 This document describes how local documents become canonical text, chunks and index
 entries, which guarantees hold, and where the limits of those guarantees are.
 
 > Everything here is offline. Parsing, normalisation, chunking, hashing, deduplication
-> and the ingestion lifecycle are real. Embeddings, retrieval scores and generated answers
-> remain **simulated** (hashed word counts and extracted text) until later phases.
+> and the ingestion lifecycle are real. By default, embeddings are **lexical** hashed word counts
+> and generated answers are a **simulation** that quotes extracted text; semantic embeddings
+> (OpenAI) and live generation are optional and are described in [retrieval.md](retrieval.md) and
+> [generation.md](generation.md).
 
 ## Pipeline
 
@@ -56,7 +58,7 @@ index.
 | DOCX | `.docx` | `DocxParser` | `python-docx` (extra `docx`) | headings (Title/Heading N styles), paragraphs, list items, tables (rows as `a \| b`), core properties |
 
 Install extras with `uv sync --extra documents` (or `pip install 'rag-document-pipeline[pdf,docx]'`).
-Without an extra, the core install and the Phase 1 demo work unchanged; a PDF/DOCX then
+Without an extra, the core install and the offline demo work unchanged; a PDF/DOCX then
 yields a typed `dependency_missing` error naming the extra.
 
 **Deliberately unsupported**: OCR (never performed), legacy `.doc`, scanned/image-only
@@ -148,7 +150,7 @@ All strategies emit exact canonical slices with contiguous indexes, never trunca
 
 | Strategy | Unit | Behaviour |
 | --- | --- | --- |
-| `fixed` | characters | sliding window, may cut words (Phase 1 compatibility, default) |
+| `fixed` | characters | sliding window, may cut words (compatibility, default) |
 | `paragraph` | blank-line paragraphs | greedy packing up to `chunk_size` |
 | `sentence` | sentences | greedy packing; heuristic splitter |
 | `heading` | sections | never crosses a heading; packs paragraphs inside each section |
@@ -240,7 +242,9 @@ still exploit a bug in `pypdf`, `python-docx`, `lxml` or the interpreter, exhaus
 before a limit triggers, or burn CPU: a timed-out parser thread **cannot be interrupted** and
 runs to completion in the background (only the document is reported as failed). For hostile
 inputs, run ingestion in a separate low-privilege process or container with OS-level memory,
-CPU and filesystem limits. Phase 6 revisits isolation. Metadata extracted from documents
+CPU and filesystem limits. The container deployment ([docker.md](docker.md)) adds a non-root user,
+dropped capabilities and memory/CPU limits, which contain a compromised parser but do not make
+hostile files safe to parse. Metadata extracted from documents
 (titles, authors, dates) can contain personal data and is retained as-is after sanitising.
 
 ## Examples

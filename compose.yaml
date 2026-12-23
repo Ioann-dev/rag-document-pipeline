@@ -1,0 +1,122 @@
+# Local Docker Compose environment: FastAPI app + PostgreSQL/pgvector, offline providers.
+#
+#   export RAG_PG_PASSWORD="$(openssl rand -hex 16)"       # hex only: it is embedded in a DSN
+#   export RAG_API_AUTH_TOKEN="$(openssl rand -hex 24)"
+#   docker compose up -d --build --wait
+#   curl -s http://127.0.0.1:8000/ready
+#   docker compose down            # keeps the database volume;  `down -v` deletes the data
+#
+# Nothing secret is in this file or in the image: both values above are REQUIRED and are read
+# from your shell. No provider API key is needed; the deterministic offline providers are the
+# defaults. See docs/docker.md for the security model and its limits.
+name: rag-document-pipeline
+
+x-rag-env: &rag-env
+  # One definition shared by the migrator and the app: the embedding space (dimensions) that
+  # the schema is created for must match the one the app runs with.
+  RAG_STORE_BACKEND: postgres
+  RAG_POSTGRES_DSN: postgresql://rag:${RAG_PG_PASSWORD:?set RAG_PG_PASSWORD (hex)}@postgres:5432/rag
+  RAG_EMBEDDING_PROVIDER: ${RAG_EMBEDDING_PROVIDER:-hashing}
+  RAG_EMBEDDING_DIMENSIONS: ${RAG_EMBEDDING_DIMENSIONS:-256}
+  RAG_GENERATION_PROVIDER: ${RAG_GENERATION_PROVIDER:-extractive}
+
+x-hardening: &hardening
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: "no"
+
+services:
+  postgres:
+    # PostgreSQL 16 + pgvector, pinned by multi-architecture index digest (same as the dev DB).
+    image: ${RAG_PGVECTOR_IMAGE:-pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30}
+    environment:
+      POSTGRES_USER: rag
+      POSTGRES_PASSWORD: ${RAG_PG_PASSWORD:?set RAG_PG_PASSWORD (hex)}
+      POSTGRES_DB: rag
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [backend] # internal network: no published port, no route to the outside
+    # The official entrypoint starts as root, fixes ownership, then drops to the postgres user.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+      - /run/postgresql:size=8m
+    restart: "no"
+    shm_size: 128m
+    cpus: 1.5
+    mem_limit: 1g
+    pids_limit: 200
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rag -d rag"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    stop_grace_period: 30s
+
+  migrate:
+    # Explicit, one-shot migration lifecycle. The app refuses to start on an unmigrated database,
+    # and never migrates implicitly. Re-running is safe (migrations are idempotent and ordered).
+    build: &build
+      context: .
+      args:
+        EXTRAS: ${RAG_IMAGE_EXTRAS:-api postgres pdf docx}
+    image: rag-document-pipeline:${RAG_IMAGE_TAG:-local}
+    entrypoint: ["rag-pipeline-db"]
+    command: ["migrate"]
+    environment: *rag-env
+    networks: [backend]
+    depends_on:
+      postgres: { condition: service_healthy }
+    <<: *hardening
+    read_only: true
+    tmpfs: ["/tmp:size=16m,uid=10001,gid=10001,mode=0700"]
+    cpus: 0.5
+    mem_limit: 256m
+    pids_limit: 64
+
+  app:
+    build: *build
+    image: rag-document-pipeline:${RAG_IMAGE_TAG:-local}
+    environment:
+      <<: *rag-env
+      RAG_API_AUTH_TOKEN: ${RAG_API_AUTH_TOKEN:?set RAG_API_AUTH_TOKEN (>= 16 characters)}
+      # Bound to all interfaces INSIDE the container only; the host port below is loopback-only.
+      RAG_API_HOST: 0.0.0.0
+      RAG_API_ALLOW_NON_LOOPBACK: "true"
+      RAG_API_ENABLE_DOCS: ${RAG_API_ENABLE_DOCS:-false}
+      # Requests from the host arrive via Docker's gateway, so they share one rate-limit peer.
+      # Behind a real reverse proxy set RAG_API_TRUSTED_PROXY_HOPS (see docs/docker.md).
+    ports:
+      - "127.0.0.1:${RAG_API_PORT:-8000}:8000"
+    networks: [backend, frontend]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    <<: *hardening
+    read_only: true
+    tmpfs:
+      # Upload staging area (RAG_API_MAX_UPLOAD_BYTES per file); removed on shutdown.
+      - /tmp:size=128m,uid=10001,gid=10001,mode=0700
+    init: true
+    cpus: 1.0
+    mem_limit: 768m
+    pids_limit: 128
+    stop_grace_period: 25s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys,urllib.request as u; sys.exit(0 if u.urlopen('http://127.0.0.1:8000/ready', timeout=4).status == 200 else 1)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+networks:
+  backend:
+    internal: true # database traffic never leaves the Docker network
+  frontend: {}
+
+volumes:
+  pgdata:
+    name: rag_document_pipeline_pgdata

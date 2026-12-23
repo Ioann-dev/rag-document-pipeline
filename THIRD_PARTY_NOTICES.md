@@ -5,7 +5,7 @@ This repository's own source code is © 2026 Ioann Serediuk. All rights reserved
 The package built from this repository contains only that source code; it does **not**
 bundle or redistribute the dependencies below. They are installed separately by `uv`
 from PyPI under their own licenses, which remain the property of their respective
-authors. Versions are those pinned in `uv.lock` at Phase 5.
+authors. Versions are those pinned in `uv.lock` at release 1.0.0.
 
 ## Runtime dependencies
 
@@ -32,7 +32,7 @@ Installed only when requested; never bundled in this package.
 `lxml` wheels bundle libxml2/libxslt (MIT) and other components under their own licenses;
 consult the lxml distribution metadata if you redistribute an environment containing it.
 
-## Optional runtime dependencies for Phase 3 (extras `postgres`, `openai`)
+## Optional runtime dependencies (extras `postgres`, `openai`)
 
 | Package | Version | License | Extra |
 | --- | --- | --- | --- |
@@ -54,7 +54,7 @@ installed separately by the user and used through its public API as a dynamicall
 library. If you redistribute an environment containing psycopg, you must comply with the LGPL
 (provide its license text and source, and allow relinking/replacement).
 
-## Optional runtime dependencies for Phase 4 (extras `anthropic`, `api`)
+## Optional runtime dependencies (extras `anthropic`, `api`)
 
 | Package | Version | License | Extra |
 | --- | --- | --- | --- |
@@ -73,7 +73,7 @@ library. If you redistribute an environment containing psycopg, you must comply 
 (ASGI test client) and are *development* dependencies. `openai` (Apache-2.0, extra `openai`) now
 also powers the optional Responses API generation provider. No SDK code or model is bundled.
 
-## Security tooling (Phase 5, development and CI only; not distributed)
+## Security tooling (development and CI only; not distributed)
 
 Python packages in the `dev` dependency group, used by the `Security` workflow and locally:
 
@@ -98,7 +98,7 @@ Python packages in the `dev` dependency group, used by the `Security` workflow a
 | platformdirs | 4.16.0 | MIT | pip-audit dependency |
 | py-serializable | 2.2.0 | Apache-2.0 | cyclonedx dependency |
 | pyparsing | 3.3.4 | MIT | pip-requirements-parser dependency |
-| pyyaml | 6.0.5 | MIT | bandit dependency |
+| pyyaml | 6.0.5 | MIT | bandit dependency; also used by the container-config tests |
 | requests | 2.34.2 | Apache-2.0 | pip-audit dependency |
 | rich | 15.0.0 | MIT | bandit dependency |
 | sortedcontainers | 2.4.0 | Apache-2.0 | cyclonedx dependency |
@@ -114,17 +114,25 @@ GitHub Actions referenced by full commit SHA: `actions/checkout` (MIT), `astral-
 (MIT), `actions/upload-artifact` (MIT) and `github/codeql-action` (MIT). They run on GitHub's
 infrastructure and are not part of any distribution of this project.
 
-## Container image (development only)
+## Container images (built or pulled locally; not distributed with this repository)
 
-`docker/compose.pgvector.yaml` references `pgvector/pgvector:pg16` (PostgreSQL License for
-PostgreSQL; pgvector under the PostgreSQL License). The image is pulled by Docker on the user's
-machine and is not distributed with this repository.
+| Image | Role | Licenses |
+| --- | --- | --- |
+| `python:3.12-slim-trixie` (pinned by digest) | base of the application image | Python: PSF-2.0; Debian packages under their individual licenses (see `/usr/share/doc/*/copyright` inside the image) |
+| `ghcr.io/astral-sh/uv:0.13.15` (pinned by digest) | build stage only; not present in the runtime image | MIT or Apache-2.0 |
+| `pgvector/pgvector:pg16` (pinned by digest) | PostgreSQL 16 with pgvector for `compose.yaml` and `docker/compose.pgvector.yaml` | PostgreSQL License (PostgreSQL and pgvector); Debian packages as above |
+| `aquasec/trivy` (pinned by digest, run manually for the scan in `docs/docker.md`) | vulnerability scanner; not part of the project | Apache-2.0 |
+
+The application image contains this project plus the Python packages listed in the sections above
+for the extras `api`, `postgres`, `pdf` and `docx` (and `openai`/`anthropic` only if built with them).
+Docker pulls and builds these on the user's machine; nothing third-party is redistributed here.
 
 ## Development-only dependencies (not distributed)
 
 | Package | Version | License |
 | --- | --- | --- |
 | httpx | 0.29.0 | BSD-3-Clause |
+| types-pyyaml | 6.0.12.20261223 | Apache-2.0 |
 | pytest | 9.2.0 | MIT |
 | pytest-asyncio | 1.5.0 | Apache-2.0 |
 | pytest-cov | 7.1.0 | MIT |
@@ -133,7 +141,7 @@ machine and is not distributed with this repository.
 | ruff | 0.17.8 | MIT |
 | pluggy, iniconfig, packaging, pygments, pathspec, mypy-extensions, librt, ast-serialize | see `uv.lock` | MIT / BSD / Apache-2.0 / MPL-2.0 (pathspec) |
 
-If a later phase redistributes any third-party code, its license text and copyright
+If this project ever redistributes any third-party code, its license text and copyright
 notice must be added here before release.
 
 ## Test and example documents

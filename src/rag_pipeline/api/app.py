@@ -29,6 +29,7 @@ from fastapi import Path as PathParam
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import ValidationError
 
+from rag_pipeline import __version__
 from rag_pipeline.api.admission import AuthLockout, RateLimiter
 from rag_pipeline.api.errors import ApiError, install_error_handlers, request_id_of, status_for
 from rag_pipeline.api.middleware import RequestContextMiddleware
@@ -73,7 +74,7 @@ from rag_pipeline.domain import (
 from rag_pipeline.embeddings import EmbeddingProvider
 from rag_pipeline.execution import with_timeout
 from rag_pipeline.generation import GenerationProvider
-from rag_pipeline.infrastructure.config import Settings
+from rag_pipeline.infrastructure.config import Settings, required
 from rag_pipeline.infrastructure.local import build_local_pipeline
 from rag_pipeline.infrastructure.wiring import (
     build_embedder,
@@ -91,7 +92,7 @@ from rag_pipeline.observability import (
 )
 from rag_pipeline.rag import EvidenceItem, RagAnswer, RagPipeline, TerminationReason
 from rag_pipeline.retrieval import Retriever
-from rag_pipeline.storage import VectorStore
+from rag_pipeline.storage import IndexedSource, VectorStore
 
 logger = logging.getLogger("rag_pipeline.api")
 MODES: tuple[Mode, ...] = ("vector", "lexical", "hybrid")
@@ -389,7 +390,7 @@ def create_app(settings: Settings, *, components: ApiComponents | None = None) -
     docs = settings.api_enable_docs
     app = FastAPI(
         title="rag-document-pipeline reference API",
-        version="0.1.0",
+        version=__version__,
         description="Single-tenant reference API. Not a multi-tenant service.",
         lifespan=lifespan,
         docs_url="/docs" if docs else None,
@@ -423,7 +424,7 @@ async def _build_state(
     stack: AsyncExitStack,
     telemetry: Telemetry,
 ) -> AppState:
-    assert settings.api_auth_token is not None  # noqa: S101 - checked by create_app
+    auth_token = required(settings.api_auth_token, "RAG_API_AUTH_TOKEN")
     raw_embedder = injected.embedder or build_embedder(
         settings,
         on_retry=lambda: telemetry.embedding_retries.inc(provider=settings.embedding_provider),
@@ -474,7 +475,7 @@ async def _build_state(
     stack.push_async_callback(stop_tasks)
     state = AppState(
         settings=settings,
-        verifier=TokenVerifier(settings.api_auth_token),
+        verifier=TokenVerifier(auth_token),
         service=local.service,
         retrievers={m: build_retriever(settings, embedder, store, mode=m) for m in MODES},
         pipelines={
@@ -678,10 +679,7 @@ def _register_routes(app: FastAPI, settings: Settings) -> None:  # noqa: PLR0915
         return view
 
 
-def _summary(entry: object) -> DocumentSummary:
-    from rag_pipeline.storage import IndexedSource  # noqa: PLC0415
-
-    assert isinstance(entry, IndexedSource)  # noqa: S101
+def _summary(entry: IndexedSource) -> DocumentSummary:
     return DocumentSummary(
         document_id=entry.document_id,
         source_uri=entry.source_uri,

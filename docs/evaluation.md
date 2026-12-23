@@ -1,4 +1,4 @@
-# Evaluation (Phase 5)
+# Evaluation
 
 How the project measures itself, what the numbers mean, and what they cannot tell you.
 
@@ -22,10 +22,10 @@ How the project measures itself, what the numbers mean, and what they cannot tel
 ## Running it
 
 ```bash
-uv run rag-pipeline-eval                                # Phase 3 retrieval comparison
-uv run rag-pipeline-eval --abstention                   # Phase 4 baseline: 45 cases (preserved)
+uv run rag-pipeline-eval                                # retrieval-mode comparison
+uv run rag-pipeline-eval --abstention                   # baseline: 45 cases
 uv run rag-pipeline-eval --suite independent \
-    --json-out eval.json --markdown-out eval.md --enforce   # Phase 5 suite; exit 2 on a threshold breach
+    --json-out eval.json --markdown-out eval.md --enforce   # end-to-end suite; exit 2 on a threshold breach
 uv run rag-pipeline-eval --suite independent --store postgres   # same cases on PostgreSQL
 ```
 
@@ -37,9 +37,9 @@ byte-identical JSON (tested).
 
 | Suite | Version | Corpus | Cases | Purpose |
 | --- | --- | --- | --- | --- |
-| `default` (Phase 3) | n/a | 12 documents | 21 positive + 4 negative controls | retrieval modes |
-| `abstention` (Phase 4, **unchanged**) | n/a | the above + 1 decoy | 45 | answer-vs-abstain baseline |
-| `independent` (Phase 5) | 1.0.0 | 9 new documents, no overlap | 26 | paraphrase, unrelated, ambiguous, **conflicting evidence**, keyword decoys |
+| `default` | n/a | 12 documents | 21 positive + 4 negative controls | retrieval modes |
+| `abstention` (baseline) | n/a | the above + 1 decoy | 45 | answer-vs-abstain baseline |
+| `independent` | 1.0.0 | 9 new documents, no overlap | 26 | paraphrase, unrelated, ambiguous, **conflicting evidence**, keyword decoys |
 
 The independent suite is bounded by validators (at most 40 documents and 200 cases) and was
 written after the evidence policy was fixed; no threshold was changed to fit it. It is
@@ -91,13 +91,13 @@ How to read it:
   retrieved text, so its citations are valid by design.
 - The decoy cases are the honest bad news (next section).
 
-## Investigating the Phase 4 keyword-decoy failures
+## Investigating the keyword-decoy failures
 
-Phase 4 reported that a keyword-stuffed document was accepted for 2 of 2 decoy questions.
+The baseline evaluation showed that a keyword-stuffed document was accepted for 2 of 2 decoy questions.
 Diagnosis: the decoy shares many query terms and has high lexical overlap, so every
 overlap/score rule accepts it; nothing in the rules looks at what kind of text a chunk is.
 
-**Change (Phase 5):** a *keyword-list guard* in the evidence policy. Running prose is a third or
+**Change:** a *keyword-list guard* in the evidence policy. Running prose is a third or
 more stop-words; a keyword dump has almost none. Chunks of at least 12 words whose stop-word
 share is below 5% are not accepted as evidence (`RAG_EVIDENCE_MIN_STOPWORD_RATIO`, 0 disables).
 The prose paragraphs of both corpora used here measure 0.11-0.52 (the lowest is a 9-word
@@ -150,7 +150,7 @@ CI runs the suite with `--enforce` and uploads the JSON and Markdown reports.
 Every threshold trades two errors against each other, and there is no setting that removes both:
 
 - **Stricter** (higher term coverage / cosine): fewer false answers, more false abstentions. The
-  Phase 4 sweep moved answerable-handled from 88% to 16% while abstention rose from 60% to 95%.
+  baseline sweep moved answerable-handled from 88% to 16% while abstention rose from 60% to 95%.
 - **Looser**: the reverse.
 - Thresholds for semantic embeddings are an **uncalibrated placeholder**. Calibrate on your own
   data with the `--suite` machinery (write a suite of your documents and questions) before

@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from rag_pipeline.domain import ErrorCode, PipelineException, PipelineStage
-from rag_pipeline.infrastructure.config import load_settings
+from rag_pipeline.infrastructure.config import load_settings, required
 from rag_pipeline.storage.postgres import (
     apply_migrations,
     latest_version,
@@ -39,8 +39,8 @@ async def _run(command: str) -> list[str]:
             "pip install 'rag-document-pipeline[postgres]'",
         )
     settings = load_settings(store_backend="postgres")
-    assert settings.postgres_dsn is not None  # noqa: S101 - enforced by Settings
-    conn = await _connect(settings.postgres_dsn.get_secret_value())
+    dsn = required(settings.postgres_dsn, "RAG_POSTGRES_DSN")
+    conn = await _connect(dsn.get_secret_value())
     try:
         if command == "migrate":
             applied = await apply_migrations(conn)

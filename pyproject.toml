@@ -1,7 +1,8 @@
 [project]
 name = "rag-document-pipeline"
-version = "0.1.0"
-description = "Engineering reference architecture for document intelligence and Retrieval-Augmented Generation (Phase 1: foundation and domain architecture)."
+version = "1.0.0"
+description = "Engineering reference architecture for document intelligence and Retrieval-Augmented Generation: ingestion, hybrid retrieval, grounded answers, FastAPI, PostgreSQL/pgvector."
+keywords = ["rag", "retrieval-augmented-generation", "pgvector", "fastapi", "document-processing", "reference-architecture"]
 readme = "README.md"
 requires-python = ">=3.12"
 authors = [{ name = "Ioann Serediuk" }]
@@ -9,7 +10,9 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Typing :: Typed",
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
     "pydantic>=2.14.4",
@@ -86,7 +89,9 @@ dev = [
     "pytest-cov>=7.1.0",
     "python-docx>=1.2.0",
     "python-multipart>=0.0.37",
+    "pyyaml>=6.0.5",
     "ruff>=0.17.8",
+    "types-pyyaml>=6.0.12.20261223",
     "uvicorn>=0.58.0",
 ]
 

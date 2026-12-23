@@ -142,3 +142,16 @@ jobs:
           path: eval-out/
           if-no-files-found: error
           retention-days: 14
+
+  docker:
+    name: Docker image and Compose verification (linux/amd64 runner)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Builds the image, starts the real Compose stack with throwaway random secrets, runs every
+      # check (health, migrations, auth, ingestion, search, RAG, persistence, hardening,
+      # shutdown, secret hygiene) and always removes the project. Uses only the standard library.
+      - run: python3 scripts/docker_verify.py

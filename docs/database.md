@@ -1,4 +1,4 @@
-# PostgreSQL and pgvector (Phase 3)
+# PostgreSQL and pgvector
 
 An asynchronous PostgreSQL + pgvector store with a versioned schema, atomic document revisions
 and persistent ingestion state. It is optional (`postgres` extra); the in-memory store remains the
@@ -25,6 +25,10 @@ The image is pinned by digest: `pgvector/pgvector:pg16@sha256:e6d8e5e3...` (the 
 digest of PostgreSQL 16 with pgvector, verified for `linux/amd64` and `linux/arm64`).
 Override with `RAG_PGVECTOR_IMAGE` to test another version. This is development data: there are
 no backups and `down -v` deletes it.
+
+The full application stack (API + this database + an explicit migration job) is in the root
+`compose.yaml`; see [docker.md](docker.md). The file above remains the database-only development
+setup used by the test suite.
 
 ## Schema
 

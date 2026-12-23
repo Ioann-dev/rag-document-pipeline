@@ -169,7 +169,8 @@ class OpenAIEmbeddingProvider:
 
     def _map_error(self, exc: Exception) -> tuple[PipelineException, float | None]:
         """Map an SDK exception to ``(typed error, server-suggested retry delay)``."""
-        assert openai is not None  # noqa: S101 - constructor guarantees the SDK is present
+        if openai is None:
+            raise _fail(ErrorCode.DEPENDENCY_MISSING, "the openai SDK is not installed")
         retry_after: float | None = None
         retryable = False
         if isinstance(exc, openai.AuthenticationError | openai.PermissionDeniedError):

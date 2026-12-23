@@ -26,9 +26,14 @@ TEXT = (
 
 
 def call(
-    base: str, method: str, path: str, *, token: str | None = None, body: bytes | None = None,
+    base: str,
+    method: str,
+    path: str,
+    *,
+    token: str | None = None,
+    body: bytes | None = None,
     content_type: str | None = None,
-) -> tuple[int, dict[str, str], Any]:  # fmt: skip
+) -> tuple[int, dict[str, str], Any]:
     request = urllib.request.Request(base + path, data=body, method=method)
     if token:
         request.add_header("Authorization", f"Bearer {token}")
@@ -72,7 +77,54 @@ def check(condition: object, message: str) -> None:
     sys.stdout.write(f"ok  {message}\n")
 
 
+def run_checks(base: str, token: str) -> None:
+    """The HTTP checks, against any running server."""
+    check(call(base, "GET", "/health")[2] == {"status": "ok"}, "GET /health")
+    status, headers, _ = call(base, "GET", "/api/v1/documents")
+    check(status == 401 and headers.get("cache-control") == "no-store", "401 without a token")
+    check(call(base, "GET", "/metrics")[0] == 401, "/metrics requires the token")
+    body, ctype = multipart("tides.txt", TEXT)
+    status, _, accepted = call(
+        base, "POST", "/api/v1/documents", token=token, body=body, content_type=ctype
+    )
+    check(status == 202, "upload accepted (202)")
+    for _ in range(100):
+        task = call(base, "GET", accepted["status_url"], token=token)[2]
+        if task["status"] in ("succeeded", "failed"):
+            break
+        time.sleep(0.1)
+    check(task["status"] == "succeeded", "ingestion task succeeded")
+
+    def ask(question: str) -> dict[str, Any]:
+        payload = json.dumps({"question": question}).encode()
+        result = call(
+            base,
+            "POST",
+            "/api/v1/query",
+            token=token,
+            body=payload,
+            content_type="application/json",
+        )
+        check(result[0] == 200, f"query {question!r} -> 200")
+        return result[2]  # type: ignore[no-any-return]
+
+    answered = ask("when do spring tides occur")
+    check(answered["status"] == "answered" and answered["citations"], "answer with citations")
+    check(answered["generation"]["simulated"] is True, "answer is labelled simulated")
+    check(answered["entailment_verified"] is False, "entailment is not claimed")
+    refused = ask("what is the capital of australia")
+    check(refused["status"] == "insufficient_evidence", "refusal on unrelated question")
+    check(refused["generation"]["invoked"] is False, "no generation call for a refusal")
+    text = call(base, "GET", "/metrics", token=token)[2]
+    check("rag_answers_total" in text and token not in text, "metrics exposed, no secrets")
+
+
 def main() -> int:
+    """Start ``EXECUTABLE`` and check it, or check a running server with ``--url URL TOKEN``."""
+    if sys.argv[1] == "--url":
+        wait_ready(sys.argv[2])
+        run_checks(sys.argv[2], sys.argv[3])
+        return 0
     executable = sys.argv[1]
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -88,45 +140,8 @@ def main() -> int:
     server = subprocess.Popen([executable], env=env, stderr=subprocess.PIPE, text=True)
     base = f"http://127.0.0.1:{port}"
     try:
-        for _ in range(150):
-            try:
-                if call(base, "GET", "/ready")[0] == 200:
-                    break
-            except OSError:
-                time.sleep(0.2)
-        else:
-            check(False, "server became ready")
-        check(call(base, "GET", "/health")[2] == {"status": "ok"}, "GET /health")
-        status, headers, _ = call(base, "GET", "/api/v1/documents")
-        check(status == 401 and headers.get("cache-control") == "no-store", "401 without a token")
-        check(call(base, "GET", "/metrics")[0] == 401, "/metrics requires the token")
-        body, ctype = multipart("tides.txt", TEXT)
-        status, _, accepted = call(base, "POST", "/api/v1/documents", token=token, body=body,
-                                   content_type=ctype)  # fmt: skip
-        check(status == 202, "upload accepted (202)")
-        for _ in range(100):
-            task = call(base, "GET", accepted["status_url"], token=token)[2]
-            if task["status"] in ("succeeded", "failed"):
-                break
-            time.sleep(0.1)
-        check(task["status"] == "succeeded", "ingestion task succeeded")
-
-        def ask(question: str) -> dict[str, Any]:
-            payload = json.dumps({"question": question}).encode()
-            result = call(base, "POST", "/api/v1/query", token=token, body=payload,
-                          content_type="application/json")  # fmt: skip
-            check(result[0] == 200, f"query {question!r} -> 200")
-            return result[2]  # type: ignore[no-any-return]
-
-        answered = ask("when do spring tides occur")
-        check(answered["status"] == "answered" and answered["citations"], "answer with citations")
-        check(answered["generation"]["simulated"] is True, "answer is labelled simulated")
-        check(answered["entailment_verified"] is False, "entailment is not claimed")
-        refused = ask("what is the capital of australia")
-        check(refused["status"] == "insufficient_evidence", "refusal on unrelated question")
-        check(refused["generation"]["invoked"] is False, "no generation call for a refusal")
-        text = call(base, "GET", "/metrics", token=token)[2]
-        check("rag_answers_total" in text and token not in text, "metrics exposed, no secrets")
+        wait_ready(base)
+        run_checks(base, token)
     finally:
         server.send_signal(signal.SIGTERM)
         try:
@@ -135,6 +150,18 @@ def main() -> int:
             server.kill()
     check(server.returncode in (0, -signal.SIGTERM), "server stopped cleanly on SIGTERM")
     return 0
+
+
+def wait_ready(base: str, attempts: int = 150) -> None:
+    """Block until ``/ready`` answers 200."""
+    for _ in range(attempts):
+        try:
+            if call(base, "GET", "/ready")[0] == 200:
+                return
+        except OSError:
+            pass
+        time.sleep(0.2)
+    check(False, "server became ready")
 
 
 if __name__ == "__main__":

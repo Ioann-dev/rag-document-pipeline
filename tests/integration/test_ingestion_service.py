@@ -637,3 +637,18 @@ def test_limits_and_registry_validation() -> None:
     assert registry.find_duplicate("x", source_hash=None, content_hash="a" * 64) is None
     assert registry.remove("nope") is None
     assert registry.is_current("nope", "doc_" + "0" * 32, "f") is False
+
+
+async def test_an_outcome_without_a_parsed_document_is_an_internal_error_not_an_assert(
+    tmp_path: Path,
+) -> None:
+    """Replaces an ``assert`` that would vanish under ``python -O``."""
+    from rag_pipeline.domain import ErrorCode, PipelineException, ProcessingRecord  # noqa: PLC0415
+    from rag_pipeline.ingestion.report import Disposition  # noqa: PLC0415
+    from rag_pipeline.ingestion.service import _Prepared  # noqa: PLC0415
+
+    service = make_service(tmp_path)
+    prepared = _Prepared(location="x", record=ProcessingRecord(source_uri="x"))
+    with pytest.raises(PipelineException) as info:
+        service._outcome(prepared, Disposition.INDEXED, previous=None, chunk_count=0)
+    assert info.value.error.code is ErrorCode.INTERNAL

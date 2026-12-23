@@ -1,4 +1,4 @@
-# Observability (Phase 5)
+# Observability
 
 A bounded metrics registry (no external dependency) with Prometheus text exposition, and
 structured JSON logging with a defensive redaction filter. Nothing here ever records document

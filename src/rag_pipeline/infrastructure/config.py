@@ -15,8 +15,8 @@ class Settings(BaseSettings):
     """Runtime configuration read from ``RAG_*`` environment variables or ``.env``.
 
     Every numeric limit is bounded so a misconfiguration cannot disable a
-    safeguard. Phase 1 contains no network-capable adapter, so the only
-    accepted provider is ``offline``. No credentials are defined or logged.
+    safeguard. Network-capable providers (OpenAI, Anthropic) are opt-in: they need
+    ``allow_network`` and a key. Secrets are ``SecretStr`` and are never logged.
     """
 
     model_config = SettingsConfigDict(
@@ -41,7 +41,7 @@ class Settings(BaseSettings):
     operation_timeout_seconds: Annotated[float, Field(gt=0, le=300)] = 30.0
     max_concurrency: Annotated[int, Field(ge=1, le=32)] = 4
 
-    # Phase 2: chunking, parsing safeguards and batch limits
+    # chunking, parsing safeguards and batch limits
     chunk_strategy: Literal["fixed", "paragraph", "sentence", "heading"] = "fixed"
     max_chunks_per_document: Annotated[int, Field(ge=1, le=100_000)] = 5_000
     max_extracted_chars: Annotated[int, Field(ge=1_000, le=10_000_000)] = 2_000_000
@@ -55,7 +55,7 @@ class Settings(BaseSettings):
     max_directory_depth: Annotated[int, Field(ge=0, le=32)] = 8
     document_timeout_seconds: Annotated[float, Field(gt=0, le=600)] = 60.0
 
-    # Phase 3: embeddings. The offline hashing provider is *lexical*; "openai" is semantic,
+    # embeddings. The offline hashing provider is *lexical*; "openai" is semantic,
     # needs the optional SDK, an API key and an explicit allow_network opt-in.
     embedding_provider: Literal["hashing", "openai"] = "hashing"
     allow_network: bool = False
@@ -68,7 +68,7 @@ class Settings(BaseSettings):
     embedding_max_retries: Annotated[int, Field(ge=0, le=10)] = 3
     embedding_max_concurrency: Annotated[int, Field(ge=1, le=8)] = 2
 
-    # Phase 4: generation providers. The offline extractive provider is the default and is
+    # generation providers. The offline extractive provider is the default and is
     # *simulated*; "openai" (Responses API) and "anthropic" (Messages API) are optional, need
     # allow_network=true and a key, and are never contacted by tests or demos.
     generation_provider: Literal["extractive", "openai", "anthropic"] = "extractive"
@@ -81,7 +81,7 @@ class Settings(BaseSettings):
     generation_max_concurrency: Annotated[int, Field(ge=1, le=16)] = 2
     rag_deadline_seconds: Annotated[float, Field(gt=0, le=600)] = 90.0
 
-    # Phase 4: RAG context budget and evidence acceptance (see docs/retrieval.md)
+    # RAG context budget and evidence acceptance (see docs/retrieval.md)
     rag_max_contexts: Annotated[int, Field(ge=1, le=50)] = 6
     rag_max_context_tokens: Annotated[int, Field(ge=16, le=200_000)] = 3000
     rag_candidate_pool: Annotated[int, Field(ge=1, le=100)] = 10
@@ -93,7 +93,7 @@ class Settings(BaseSettings):
     evidence_min_chunks: Annotated[int, Field(ge=1, le=50)] = 1
     evidence_min_stopword_ratio: Annotated[float, Field(ge=0.0, le=0.5)] = 0.05  # 0 disables
 
-    # Phase 4: HTTP API (single-tenant reference application)
+    # HTTP API (single-tenant reference application)
     api_auth_token: SecretStr | None = None
     api_host: Annotated[str, Field(min_length=1, max_length=255)] = "127.0.0.1"
     api_port: Annotated[int, Field(ge=1, le=65535)] = 8000
@@ -109,7 +109,7 @@ class Settings(BaseSettings):
     api_max_page_size: Annotated[int, Field(ge=1, le=500)] = 100
     api_shutdown_grace_seconds: Annotated[float, Field(gt=0, le=120)] = 10.0
 
-    # Phase 5: API admission control, observability
+    # API admission control, observability
     api_rate_limit_per_minute: Annotated[int, Field(ge=0, le=100_000)] = 120  # 0 disables
     api_rate_limit_burst: Annotated[int, Field(ge=1, le=10_000)] = 30
     api_rate_limit_max_peers: Annotated[int, Field(ge=16, le=100_000)] = 4096
@@ -122,7 +122,7 @@ class Settings(BaseSettings):
     api_metrics_enabled: bool = True
     api_log_json: bool = True
 
-    # Phase 3: storage backend
+    # storage backend
     store_backend: Literal["memory", "postgres"] = "memory"
     postgres_dsn: SecretStr | None = None
     postgres_min_pool_size: Annotated[int, Field(ge=1, le=32)] = 1
@@ -130,7 +130,7 @@ class Settings(BaseSettings):
     postgres_acquire_timeout_seconds: Annotated[float, Field(gt=0, le=120)] = 10.0
     postgres_statement_timeout_seconds: Annotated[float, Field(gt=0, le=600)] = 30.0
 
-    # Phase 3: retrieval
+    # retrieval
     retrieval_mode: Literal["vector", "lexical", "hybrid"] = "vector"
     hybrid_vector_weight: Annotated[float, Field(gt=0, le=100)] = 1.0
     hybrid_lexical_weight: Annotated[float, Field(gt=0, le=100)] = 1.0
@@ -173,6 +173,19 @@ class Settings(BaseSettings):
             msg = "store_backend=postgres requires postgres_dsn"
             raise ValueError(msg)
         return self
+
+
+def required[T](value: T | None, name: str) -> T:
+    """``value`` if present, else a typed configuration error (never an ``assert``).
+
+    ``Settings`` validators already guarantee these values when the corresponding provider is
+    selected; this makes the guarantee survive ``python -O`` and fail with a clear message.
+    """
+    if value is None:
+        raise PipelineException.of(
+            ErrorCode.CONFIGURATION, PipelineStage.CONFIG, f"{name} is required but not set"
+        )
+    return value
 
 
 def load_settings(*, env_file: Path | None = None, **overrides: str | int | float) -> Settings:
