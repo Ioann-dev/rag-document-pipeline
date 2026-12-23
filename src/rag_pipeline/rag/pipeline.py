@@ -1,7 +1,9 @@
 """The RAG application service: retrieve, gate on evidence, budget, generate, validate."""
 
 import logging
+import time
 from collections.abc import Sequence
+from typing import Protocol
 
 from rag_pipeline.domain import (
     ErrorCode,
@@ -31,6 +33,18 @@ from rag_pipeline.rag.models import (
 from rag_pipeline.retrieval import Reranker, Retriever
 
 logger = logging.getLogger("rag_pipeline.rag")
+
+
+class RagObserver(Protocol):
+    """Receives numeric events only: never questions, passages or answers."""
+
+    def retrieval(self, seconds: float, retrieved: int, accepted: int) -> None:
+        """Retrieval and the evidence policy finished."""
+
+    def outcome(self, status: str, estimated_context_tokens: int, provider: str) -> None:
+        """The request ended. ``estimated_context_tokens`` is a heuristic, not provider usage."""
+
+
 _MAX_POOL = 100
 
 
@@ -61,6 +75,8 @@ class RagPipeline:
         candidate_pool: int = 10,
         max_output_tokens: int = 256,
         generation_timeout_seconds: float = 60.0,
+        observer: RagObserver | None = None,
+        provider_label: str = "other",
     ) -> None:
         if not 1 <= max_query_chars <= MAX_QUERY_CHARS:
             msg = f"max_query_chars must be between 1 and {MAX_QUERY_CHARS}"
@@ -81,6 +97,8 @@ class RagPipeline:
         self._pool = candidate_pool
         self._max_output = max_output_tokens
         self._timeout = generation_timeout_seconds
+        self._observer = observer
+        self._provider_label = provider_label
 
     def normalize_question(self, question: str) -> str:
         """NFC, control characters removed, whitespace collapsed; reject blank or oversize."""
@@ -105,18 +123,31 @@ class RagPipeline:
         filters: Sequence[MetadataFilter] = (),
     ) -> RagAnswer:
         """Answer ``question`` from the indexed documents, or say precisely why not."""
+        answer = await self._ask(question, top_k, filters)
+        if self._observer is not None:
+            self._observer.outcome(
+                answer.status.value, answer.context_tokens_estimate, self._provider_label
+            )
+        return answer
+
+    async def _ask(
+        self, question: str, top_k: int | None, filters: Sequence[MetadataFilter]
+    ) -> RagAnswer:
         text = self.normalize_question(question)
         wanted = min(top_k or self._budget.max_contexts, self._budget.max_contexts)
         pool = min(_MAX_POOL, max(self._pool, wanted))
+        began = time.perf_counter()
         results = await self._retriever.retrieve(
             RetrievalQuery(text=text, top_k=pool, min_score=-1.0, filters=tuple(filters))
         )
         if not results:
+            self._observe_retrieval(began, 0, 0)
             return RagAnswer(question=text, status=TerminationReason.NO_RESULTS)
 
         decisions = assess(text, results, self._policy)
         shown = tuple(decisions[:MAX_DECISIONS])
         accepted = [r for r, d in zip(results, decisions, strict=True) if d.accepted]
+        self._observe_retrieval(began, len(results), len(accepted))
         if len(accepted) < self._policy.min_evidence_chunks:
             return RagAnswer(
                 question=text, status=TerminationReason.INSUFFICIENT_EVIDENCE, decisions=shown
@@ -142,6 +173,10 @@ class RagPipeline:
             "dropped_for_budget": len(selection.dropped),
         }
         return await self._generate(text, contexts, base)
+
+    def _observe_retrieval(self, began: float, retrieved: int, accepted: int) -> None:
+        if self._observer is not None:
+            self._observer.retrieval(time.perf_counter() - began, retrieved, accepted)
 
     async def _generate(
         self, text: str, contexts: Sequence[RetrievalResult], base: dict[str, object]

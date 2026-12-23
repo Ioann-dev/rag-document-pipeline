@@ -27,6 +27,8 @@ def settings_for(**overrides: AnyValue) -> Settings:
         "chunk_size": 400,
         "retrieval_mode": "hybrid",
         "api_shutdown_grace_seconds": 0.5,
+        "api_rate_limit_per_minute": 0,  # admission control has its own tests
+        "api_auth_max_failures": 1000,
     }
     return Settings.model_validate(base | overrides)
 

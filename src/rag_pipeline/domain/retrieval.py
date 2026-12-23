@@ -1,6 +1,7 @@
 """Retrieval contracts."""
 
 import math
+import unicodedata
 from enum import StrEnum
 from typing import Annotated, Self
 
@@ -19,6 +20,9 @@ from rag_pipeline.domain.primitives import (
 FiniteFloat = Annotated[float, Field(allow_inf_nan=False)]
 
 
+MAX_FILTER_VALUE_CHARS = 512
+
+
 class MetadataFilter(DomainModel):
     """Equality filter applied *before* ranking. Filters in a query are AND-combined.
 
@@ -35,6 +39,13 @@ class MetadataFilter(DomainModel):
         if isinstance(value, float) and not math.isfinite(value):
             msg = "float filter values must be finite"
             raise ValueError(msg)
+        if isinstance(value, str):
+            if len(value) > MAX_FILTER_VALUE_CHARS:
+                msg = f"filter values are limited to {MAX_FILTER_VALUE_CHARS} characters"
+                raise ValueError(msg)
+            if any(unicodedata.category(ch) == "Cc" for ch in value):
+                msg = "filter values must not contain control characters"
+                raise ValueError(msg)
         return value
 
 

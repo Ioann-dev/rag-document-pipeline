@@ -17,6 +17,7 @@ import logging
 import os
 import shutil
 import tempfile
+import time
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
@@ -28,6 +29,7 @@ from fastapi import Path as PathParam
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import ValidationError
 
+from rag_pipeline.api.admission import AuthLockout, RateLimiter
 from rag_pipeline.api.errors import ApiError, install_error_handlers, request_id_of, status_for
 from rag_pipeline.api.middleware import RequestContextMiddleware
 from rag_pipeline.api.models import (
@@ -82,6 +84,11 @@ from rag_pipeline.infrastructure.wiring import (
 )
 from rag_pipeline.ingestion import IngestionService
 from rag_pipeline.ingestion.report import DocumentOutcome
+from rag_pipeline.observability import (
+    InstrumentedEmbeddingProvider,
+    InstrumentedGenerationProvider,
+    Telemetry,
+)
 from rag_pipeline.rag import EvidenceItem, RagAnswer, RagPipeline, TerminationReason
 from rag_pipeline.retrieval import Retriever
 from rag_pipeline.storage import VectorStore
@@ -91,6 +98,18 @@ MODES: tuple[Mode, ...] = ("vector", "lexical", "hybrid")
 _UPLOAD_OVERHEAD = 64 * 1024  # multipart framing around the file
 _BUSY_WAIT_SECONDS = 5.0
 _READY_PROBE_SECONDS = 2.0
+ROUTE_TEMPLATES = (
+    "/health",
+    "/ready",
+    "/metrics",
+    "/api/v1/documents",
+    "/api/v1/documents/{document_id}",
+    "/api/v1/search",
+    "/api/v1/query",
+    "/api/v1/tasks/{task_id}",
+    "/docs",
+    "/openapi.json",
+)
 _bearer = HTTPBearer(auto_error=False, description="Static API token (RAG_API_AUTH_TOKEN)")
 
 
@@ -118,6 +137,8 @@ class AppState:
     incoming: Path
     upload_limit: int
     limiter: asyncio.Semaphore
+    lockout: AuthLockout
+    telemetry: Telemetry
     _locks: dict[str, tuple[asyncio.Lock, int]] = field(default_factory=dict)
     ready: bool = False
 
@@ -162,10 +183,20 @@ async def require_auth(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
 ) -> None:
     """Reject requests without a valid bearer token (401, ``WWW-Authenticate: Bearer``)."""
+    state = _state(request)
+    peer = str(getattr(request.state, "peer", "unknown"))
+    wait = state.lockout.retry_after(peer)
+    if wait is not None:  # locked out: do not even evaluate the token
+        state.telemetry.rejections.inc(reason="auth_lockout")
+        raise ApiError(429, "locked_out", "too many failed attempts; try again later",
+                       retryable=True,
+                       headers={"Retry-After": str(max(1, int(wait + 0.999)))})  # fmt: skip
     presented = credentials.credentials if credentials else None
-    if not _state(request).verifier.verify(presented):
+    if not state.verifier.verify(presented):
+        state.lockout.failure(peer)
         raise ApiError(401, "unauthorized", "missing or invalid bearer token",
                        headers={"WWW-Authenticate": "Bearer"})  # fmt: skip
+    state.lockout.success(peer)
 
 
 # -- conversions: domain -> API models -----------------------------------------------------
@@ -311,7 +342,13 @@ def _ingest_job(state: AppState, name: str, spooled: Path) -> Job:
             async with state.name_lock(name):
                 await asyncio.to_thread(os.replace, spooled, staged)
                 try:
+                    began = time.perf_counter()
                     report = await state.service.ingest([name])
+                    state.telemetry.ingestion_finished(
+                        report.outcomes[0], time.perf_counter() - began
+                    )
+                    if report.outcomes[0].error is not None:
+                        state.telemetry.db_failure(report.outcomes[0].error)
                 finally:
                     remove_quietly(staged)
             outcome = report.outcomes[0]
@@ -335,12 +372,13 @@ def create_app(settings: Settings, *, components: ApiComponents | None = None) -
             "RAG_API_AUTH_TOKEN is required (at least 16 characters, e.g. `openssl rand -hex 24`)",
         )
     injected = components or ApiComponents()
+    telemetry = Telemetry(routes=ROUTE_TEMPLATES)
     upload_limit = min(settings.api_max_upload_bytes, settings.max_document_bytes)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         async with AsyncExitStack() as stack:
-            app.state.rag = await _build_state(settings, injected, upload_limit, stack)
+            app.state.rag = await _build_state(settings, injected, upload_limit, stack, telemetry)
             app.state.rag.ready = True
             logger.info("api ready")
             try:
@@ -362,25 +400,51 @@ def create_app(settings: Settings, *, components: ApiComponents | None = None) -
         RequestContextMiddleware,
         default_limit=settings.api_max_request_bytes,
         path_limits={"/api/v1/documents": upload_limit + _UPLOAD_OVERHEAD},
+        max_response_bytes=settings.api_max_response_bytes,
+        max_in_flight=settings.api_max_in_flight,
+        limiter=RateLimiter(
+            rate_per_minute=settings.api_rate_limit_per_minute,
+            burst=settings.api_rate_limit_burst,
+            max_peers=settings.api_rate_limit_max_peers,
+        ),
+        trusted_proxy_hops=settings.api_trusted_proxy_hops,
+        telemetry=telemetry,
     )
+    app.state.telemetry = telemetry
     install_error_handlers(app)
     _register_routes(app, settings)
     return app
 
 
 async def _build_state(
-    settings: Settings, injected: ApiComponents, upload_limit: int, stack: AsyncExitStack
+    settings: Settings,
+    injected: ApiComponents,
+    upload_limit: int,
+    stack: AsyncExitStack,
+    telemetry: Telemetry,
 ) -> AppState:
     assert settings.api_auth_token is not None  # noqa: S101 - checked by create_app
-    embedder = injected.embedder or build_embedder(settings)
+    raw_embedder = injected.embedder or build_embedder(
+        settings,
+        on_retry=lambda: telemetry.embedding_retries.inc(provider=settings.embedding_provider),
+    )
     if injected.embedder is None:
-        stack.push_async_callback(_aclose, embedder)
+        stack.push_async_callback(_aclose, raw_embedder)
+    embedder: EmbeddingProvider = InstrumentedEmbeddingProvider(
+        raw_embedder, telemetry, settings.embedding_provider
+    )
     store = injected.store if injected.store is not None else await open_store(settings, embedder)
     if injected.store is None:
         stack.push_async_callback(_aclose, store)
-    generator = injected.generator or build_generator(settings)
+    raw_generator = injected.generator or build_generator(
+        settings,
+        on_retry=lambda: telemetry.generation_retries.inc(provider=settings.generation_provider),
+    )
     if injected.generator is None:
-        stack.push_async_callback(_aclose, generator)
+        stack.push_async_callback(_aclose, raw_generator)
+    generator: GenerationProvider = InstrumentedGenerationProvider(
+        raw_generator, telemetry, settings.generation_provider
+    )
 
     staging = Path(tempfile.mkdtemp(prefix="rag-api-"))
     stack.callback(shutil.rmtree, staging, ignore_errors=True)
@@ -408,13 +472,16 @@ async def _build_state(
         await tasks.shutdown(settings.api_shutdown_grace_seconds)
 
     stack.push_async_callback(stop_tasks)
-    return AppState(
+    state = AppState(
         settings=settings,
         verifier=TokenVerifier(settings.api_auth_token),
         service=local.service,
         retrievers={m: build_retriever(settings, embedder, store, mode=m) for m in MODES},
         pipelines={
-            m: build_rag_pipeline(settings, embedder, store, generator, mode=m) for m in MODES
+            m: build_rag_pipeline(
+                settings, embedder, store, generator, mode=m, observer=telemetry.for_mode(m)
+            )
+            for m in MODES
         },
         store=store,
         tasks=tasks,
@@ -422,7 +489,16 @@ async def _build_state(
         incoming=incoming,
         upload_limit=upload_limit,
         limiter=asyncio.Semaphore(settings.api_max_concurrent_queries),
+        lockout=AuthLockout(
+            max_failures=settings.api_auth_max_failures,
+            window_seconds=settings.api_auth_failure_window_seconds,
+            lockout_seconds=settings.api_auth_lockout_seconds,
+            max_peers=settings.api_rate_limit_max_peers,
+        ),
+        telemetry=telemetry,
     )
+    telemetry.bind_tasks(lambda: tasks.queue_depth, lambda: tasks.active)
+    return state
 
 
 async def _aclose(resource: object) -> None:
@@ -456,6 +532,13 @@ def _register_routes(app: FastAPI, settings: Settings) -> None:  # noqa: PLR0915
             response.status_code = 503
             return {"status": "not_ready"}
         return {"status": "ready"}
+
+    @app.get("/metrics", include_in_schema=False, dependencies=protected)
+    async def metrics(request: Request) -> Response:
+        if not settings.api_metrics_enabled:
+            raise ApiError(404, "not_found", "not found")
+        body = _state(request).telemetry.registry.render()
+        return Response(body, media_type="text/plain; version=0.0.4; charset=utf-8")
 
     @app.post(
         "/api/v1/documents",

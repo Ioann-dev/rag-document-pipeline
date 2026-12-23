@@ -59,6 +59,7 @@ cannot be smuggled in; the OpenAPI schema contains no such parameters.
 | `POST /api/v1/search` | yes | ranked chunks; `mode`, `top_k`, `filters` | 200 |
 | `POST /api/v1/query` | yes | RAG answer or an explicit refusal | 200 / 502 / 503 / 504 |
 | `GET /api/v1/tasks/{task_id}` | yes | ingestion task state and result | 200 / 404 |
+| `GET /metrics` | yes | Prometheus metrics ([observability.md](observability.md)) | 200 / 404 if disabled |
 
 `/docs` and `/openapi.json` exist only with `RAG_API_ENABLE_DOCS=true` (or `--docs`).
 
@@ -106,7 +107,30 @@ never a client 401) → 502. `busy` and `queue_full` are 503 with `Retry-After`.
 | Queues and concurrency | fixed worker pool, bounded queue (full → 503), per-task deadline, bounded concurrent queries (excess → 503) | `TestBackgroundTasks`, concurrency tests |
 | Cancellation | shutdown refuses new work, cancels queued tasks, gives running ones a grace period, then cancels; PostgreSQL work rolls back | cancellation tests (memory and real PostgreSQL) |
 | Logging | only request id, method, route *template*, status and duration; never bodies, questions, file names, tokens or paths | `test_logs_carry_ids…` |
+| Admission | in-flight cap, per-peer rate limit, auth-failure lockout, response cap (above) | `TestRateLimiting`, `TestAuthenticationLockout`, `TestMiddlewareLimits` |
 | Responses | `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Request-ID` | `test_every_response_is_hardened…` |
+
+### Admission control (Phase 5)
+
+Applied by the ASGI middleware before authentication, in this order:
+
+| Control | Behaviour | Setting |
+| --- | --- | --- |
+| In-flight cap | more than N requests being handled → 503 `overloaded`, `Retry-After: 1` | `RAG_API_MAX_IN_FLIGHT` (64) |
+| Per-peer rate limit | token bucket per peer address → 429 `rate_limited` with `Retry-After`; `/health` and `/ready` exempt; the peer table is bounded (LRU) | `RAG_API_RATE_LIMIT_PER_MINUTE` (120, 0 disables), `_BURST` (30), `_MAX_PEERS` |
+| Authentication lockout | a peer that sends `RAG_API_AUTH_MAX_FAILURES` bad tokens within the window is refused with 429 `locked_out` (even for the right token) until the lockout ends; a valid token clears the count | `RAG_API_AUTH_MAX_FAILURES` (5), `_FAILURE_WINDOW_SECONDS`, `_LOCKOUT_SECONDS` |
+| Response cap | a response larger than the limit is replaced by a generic 500 `response_too_large` (never truncated) | `RAG_API_MAX_RESPONSE_BYTES` (2 MiB) |
+
+**Peer identity.** The peer is the socket address. `X-Forwarded-For` is **ignored** unless
+`RAG_API_TRUSTED_PROXY_HOPS` is greater than zero; then the address appended by your proxy
+(the hop-th entry from the right) is used, because everything to its left is client-controlled.
+Invalid addresses are ignored. Setting hops above zero while clients can reach the app directly
+lets them choose their own identity, so only do it behind a proxy that overwrites or appends the
+header.
+
+Caveats: limits are per process and in memory; clients sharing one address (NAT) share a bucket
+and a lockout, so an attacker can lock out peers behind the same address; none of this stops a
+distributed attack.
 
 Request ids are accepted from clients only if they match `[A-Za-z0-9._-]{8,64}`; otherwise a UUID
 is generated.

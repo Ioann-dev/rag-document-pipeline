@@ -13,6 +13,7 @@ from rag_pipeline.evaluation.dataset import (
     Judgment,
     default_dataset,
 )
+from rag_pipeline.evaluation.independent import independent_suite
 from rag_pipeline.evaluation.metrics import QueryMetrics, match_judgments, query_metrics
 from rag_pipeline.evaluation.report import (
     DISCLAIMER,
@@ -21,6 +22,13 @@ from rag_pipeline.evaluation.report import (
     evaluate_modes,
 )
 from rag_pipeline.evaluation.retrieval import RetrievalCase, RetrievalEvaluation, evaluate_retrieval
+from rag_pipeline.evaluation.suite import (
+    EvalSuite,
+    EvalThresholds,
+    SuiteCase,
+    SuiteReport,
+    evaluate_suite,
+)
 
 __all__ = [
     "DISCLAIMER",
@@ -29,17 +37,23 @@ __all__ = [
     "EvalDataset",
     "EvalDocument",
     "EvalQuery",
+    "EvalSuite",
+    "EvalThresholds",
     "EvaluationReport",
     "Judgment",
     "ModeReport",
     "QueryMetrics",
     "RetrievalCase",
     "RetrievalEvaluation",
+    "SuiteCase",
+    "SuiteReport",
     "abstention_dataset",
     "default_dataset",
     "evaluate_abstention",
     "evaluate_modes",
     "evaluate_retrieval",
+    "evaluate_suite",
+    "independent_suite",
     "match_judgments",
     "query_metrics",
 ]

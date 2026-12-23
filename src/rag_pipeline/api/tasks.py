@@ -78,6 +78,16 @@ class TaskManager:
             not self._closing and bool(self._workers) and not any(w.done() for w in self._workers)
         )
 
+    @property
+    def queue_depth(self) -> int:
+        """Tasks waiting in the queue."""
+        return self._queue.qsize()
+
+    @property
+    def active(self) -> int:
+        """Tasks currently running."""
+        return sum(1 for r in self._records.values() if r.status == "running")
+
     def start(self) -> None:
         """Start the workers (idempotent)."""
         if not self._workers:

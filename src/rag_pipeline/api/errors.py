@@ -107,6 +107,9 @@ def install_error_handlers(app: FastAPI) -> None:
 
     async def on_pipeline_error(request: Request, exc: PipelineException) -> JSONResponse:
         status = status_for(exc)
+        telemetry = getattr(request.app.state, "telemetry", None)
+        if telemetry is not None:
+            telemetry.db_failure(exc.error)
         # Domain messages are fixed strings. 5xx errors that could describe internals are generic.
         message = "internal error" if status == 500 else exc.error.message  # noqa: PLR2004
         return error_response(
@@ -150,6 +153,14 @@ def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(RequestValidationError, on_validation_error)  # type: ignore[arg-type]
     app.add_exception_handler(StarletteHTTPException, on_http_error)  # type: ignore[arg-type]
     app.add_exception_handler(Exception, on_unexpected)
+
+
+def envelope_body(request_id: str, code: str, message: str, *, retryable: bool = False) -> bytes:
+    """A raw error envelope for responses produced by the ASGI middleware."""
+    envelope = ErrorResponse(
+        error=ErrorBody(code=code, message=message, request_id=request_id, retryable=retryable)
+    )
+    return json.dumps(envelope.model_dump(mode="json")).encode()
 
 
 def too_large_body(request_id: str, limit: int) -> bytes:

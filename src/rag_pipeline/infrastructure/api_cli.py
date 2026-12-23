@@ -57,6 +57,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from rag_pipeline.api import create_app  # noqa: PLC0415
 
         app = create_app(settings)
+        if settings.api_log_json:
+            from rag_pipeline.observability import configure_logging  # noqa: PLC0415
+
+            configure_logging("INFO")
     except PipelineException as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

@@ -3,7 +3,7 @@
 An engineering reference architecture for document intelligence and Retrieval-Augmented
 Generation (RAG), built phase by phase in Python.
 
-> **Status: Phase 4 of 6: RAG orchestration, optional LLM providers and a FastAPI reference API.**
+> **Status: Phase 5 of 6: evaluation, security hardening, observability, benchmarks and CI.**
 > This is an engineering reference project, not a commercial product and not production-ready.
 > Parsing, chunking, storage, ranking, evidence gating and citation validation are real. By
 > default everything runs offline: **lexical** (word-overlap) hashed embeddings, an in-memory
@@ -12,7 +12,7 @@ Generation (RAG), built phase by phase in Python.
 > permission and credentials, and **no live provider has ever been called by this repository's
 > tests or demos**. Citation validation is structural: it does not verify that the answer is
 > true or that the cited text supports it, and it does not prevent hallucination or prompt
-> injection.
+> injection. GitHub-hosted CI has **not** been run yet (workflows are validated locally only).
 
 © 2026 Ioann Serediuk. All rights reserved. No license is granted by this repository;
 third-party attributions are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
@@ -65,6 +65,21 @@ third-party attributions are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTI
 | API | FastAPI app: documents (upload/list/get/delete), search, query, tasks, health/ready; bearer auth, request ids, body/upload limits, bounded ingestion queue, structured errors, lifespan-managed database, loopback-only by default |
 | CLIs | `rag-pipeline-ask`, `rag-pipeline-api` (+ `rag-pipeline-eval --abstention`) |
 
+**Phase 5 additions**
+
+| Area | What exists |
+| --- | --- |
+| Evaluation | versioned, bounded `independent` suite (paraphrases, unrelated, ambiguous, **conflicting evidence**, keyword decoys); Hit/Precision/Recall@K, MRR, nDCG, citation validity, source attribution, evidence coverage, answerable-handled, correct abstention, false-answer and false-abstention rates; per-category reports; deterministic JSON + Markdown; explicit thresholds (`--enforce`). Retrieval accuracy, structural grounding and answer/abstain behaviour are reported separately; **semantic correctness is not measured** |
+| Evidence acceptance | a keyword-list guard for stop-word-free decoys (measured: 1 of the 2 Phase 4 decoy failures fixed; a stop-word-padded decoy still passes) |
+| Security hardening | per-peer rate limiting, authentication-failure lockout, global in-flight cap, safe forwarded-header handling (off by default), response-size cap, filter-value validation, `no-store` everywhere; a 48-test security regression suite with synthetic documents |
+| Observability | bounded Prometheus registry at authenticated `GET /metrics` (closed label sets, estimated vs provider-reported tokens kept apart), JSON logs with a redaction filter |
+| Benchmarks | `benchmarks/run_benchmarks.py`: normalisation, chunking, embeddings, lexical/vector/hybrid retrieval (in-memory and PostgreSQL), simulated end-to-end RAG, concurrent API, queue saturation, cleanup; median/p95/throughput; no timing thresholds |
+| CI | `ci`, `security` (gitleaks, bandit, pip-audit, actionlint), `codeql`, manual `benchmarks`; actions pinned by SHA, checksum-verified binaries, minimal permissions, DB job fails on skipped PostgreSQL tests; Dependabot |
+
+Documentation: **[docs/evaluation.md](docs/evaluation.md)**, **[docs/observability.md](docs/observability.md)**,
+**[docs/performance.md](docs/performance.md)**, **[docs/threat-model.md](docs/threat-model.md)** and
+**[SECURITY.md](SECURITY.md)**.
+
 Documentation: **[docs/generation.md](docs/generation.md)** (lifecycle, abstention, prompts,
 citations, providers) and **[docs/api.md](docs/api.md)** (endpoints, boundaries, security).
 
@@ -115,10 +130,13 @@ src/rag_pipeline/
   rag/             evidence policy, context budget, citation validator, RagPipeline
   generation/      extractive (simulated), OpenAI Responses and Anthropic Messages adapters, prompts
   evaluation/      metrics, synthetic datasets, mode comparison, abstention evaluation
-  api/             FastAPI app, auth, middleware, uploads, bounded task manager
+  api/             FastAPI app, auth, admission control, middleware, uploads, task manager
+  observability/   bounded metrics registry, Prometheus text, redacting JSON logs, telemetry
   execution.py     bounded concurrency and timeouts
   infrastructure/  settings, wiring, Phase 1 demo, ingestion CLI
-tests/unit/ tests/integration/ tests/builders.py (synthetic PDF/DOCX/ZIP builders)
+tests/unit/ tests/integration/ tests/api/ tests/security/ tests/builders.py (synthetic builders)
+benchmarks/ scripts/    local benchmarks; API smoke test (neither is part of the wheel)
+.github/                workflows (ci, security, codeql, benchmarks) and Dependabot
 examples/sample_docs/   original synthetic documents
 docker/compose.pgvector.yaml   isolated local PostgreSQL + pgvector
 docs/
@@ -228,6 +246,14 @@ uv run pytest        # branch coverage with a hard 90% floor; real-database test
 # Real PostgreSQL integration tests (container from docker/compose.pgvector.yaml running):
 RAG_TEST_POSTGRES_DSN="postgresql://rag:${RAG_PG_PASSWORD}@127.0.0.1:55432/rag" uv run pytest
 uv build
+
+# Phase 5 checks (the same commands CI runs):
+uv run rag-pipeline-eval --suite independent --enforce      # evaluation thresholds
+uv run bandit --recursive src --configfile pyproject.toml --severity-level medium
+uv export --locked --all-extras --no-hashes --no-emit-project > /tmp/req.txt && \
+  uv run pip-audit --requirement /tmp/req.txt --no-deps --disable-pip --strict
+uv run python scripts/api_smoke.py .venv/bin/rag-pipeline-api
+uv run python benchmarks/run_benchmarks.py --scale small
 ```
 
 ### Dependencies
@@ -243,6 +269,7 @@ uv build
 | `anthropic` | official SDK: optional Messages API generation | extra `anthropic` |
 | `fastapi`, `uvicorn`, `python-multipart` | ASGI application, server, multipart uploads | extra `api` |
 | dev: `httpx` | in-process ASGI test client | dev only |
+| dev: `bandit`, `pip-audit` | static security analysis, dependency audit (also run in CI) | dev only |
 | `pytest`, `pytest-asyncio`, `pytest-cov`, `mypy`, `ruff` | quality gates | dev only |
 
 `pypdf` and `python-docx` are widely used and permissively licensed; the DOCX archive is
@@ -259,6 +286,16 @@ isolated, resource-limited process or container. Details in
 [docs/ingestion.md](docs/ingestion.md#security-model).
 
 ## Known limitations
+
+- **CI has not run on GitHub.** The workflows pass `actionlint` and their commands were run
+  locally; CodeQL and Dependabot are untested. CodeQL is skipped for private repositories unless
+  `CODEQL_ENABLED=true` and for fork pull requests ([`codeql.yml`](.github/workflows/codeql.yml)).
+- **Rate limiting and lockout are per process and per peer address**: users behind one NAT share
+  them, and they do not stop distributed attacks. See [docs/api.md](docs/api.md).
+- **Evaluation numbers are synthetic** (26 and 45 cases, lexical embeddings, simulated generator);
+  paraphrases are mostly refused and a stop-word-padded decoy is accepted
+  ([docs/evaluation.md](docs/evaluation.md)).
+- **Benchmarks are single-machine and offline-only**; they say nothing about real provider latency.
 
 - **Grounding is structural.** Citations are verified to point at the evidence supplied; nothing
   verifies that the cited text supports the answer. Hallucination and prompt injection are
@@ -298,5 +335,5 @@ isolated, resource-limited process or container. Details in
    protocol, retrieval evaluation.
 4. **Phase 4 (done):** RAG orchestration, grounded answers, citations, abstention, provider
    adapters, FastAPI.
-5. Phase 5: evaluation, security hardening, observability, performance, CI.
+5. **Phase 5 (done):** evaluation framework, security hardening, observability, benchmarks, CI.
 6. Phase 6: Docker infrastructure, engineering documentation, release validation.

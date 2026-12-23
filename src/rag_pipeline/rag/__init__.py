@@ -4,7 +4,7 @@ from rag_pipeline.rag.citations import CitationValidator
 from rag_pipeline.rag.context import ContextBudget, estimate_tokens, select_contexts
 from rag_pipeline.rag.evidence import EvidencePolicy, assess, content_terms, term_coverage
 from rag_pipeline.rag.models import EvidenceDecision, EvidenceItem, RagAnswer, TerminationReason
-from rag_pipeline.rag.pipeline import RagPipeline
+from rag_pipeline.rag.pipeline import RagObserver, RagPipeline
 
 __all__ = [
     "CitationValidator",
@@ -13,6 +13,7 @@ __all__ = [
     "EvidenceItem",
     "EvidencePolicy",
     "RagAnswer",
+    "RagObserver",
     "RagPipeline",
     "TerminationReason",
     "assess",

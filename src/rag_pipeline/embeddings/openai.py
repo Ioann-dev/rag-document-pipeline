@@ -85,6 +85,7 @@ class OpenAIEmbeddingProvider:
         )
         self._send_dimensions = model.startswith("text-embedding-3")
         self._max_retries = max_retries
+        self.on_retry: Callable[[], None] | None = None  # optional metrics hook
         self._backoff = backoff_seconds
         self._max_backoff = max_backoff_seconds
         self._max_batch = max_batch_size
@@ -150,6 +151,8 @@ class OpenAIEmbeddingProvider:
             if not error.error.retryable or attempt >= self._max_retries:
                 raise error
             delay = retry_after if retry_after is not None else self._backoff * (2**attempt)
+            if self.on_retry is not None:
+                self.on_retry()
             await self._sleep(min(delay, self._max_backoff))
             attempt += 1
 

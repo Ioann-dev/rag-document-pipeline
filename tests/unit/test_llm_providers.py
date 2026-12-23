@@ -256,6 +256,25 @@ class TestSharedBehaviour:
         assert response.citations
         assert (attempts["n"], sleeps.delays) == (3, [2.0, 2.0])
 
+    async def test_the_retry_hook_fires_once_per_retry(self, adapter: Adapter) -> None:
+        attempts = {"n": 0}
+        retries: list[int] = []
+
+        def handler(_r: HttpRequest) -> HttpResponse:
+            attempts["n"] += 1
+            if attempts["n"] < 3:
+                return adapter.plain_error(503, None)
+            return adapter.success(GOOD)
+
+        policy = RetryPolicy(
+            max_retries=3,
+            backoff_seconds=0,
+            request_timeout=5.0,
+            on_retry=lambda: retries.append(1),
+        )
+        await adapter.build(handler, Sleeps(), policy=policy).generate(request())
+        assert len(retries) == 2
+
     async def test_server_errors_back_off_exponentially_up_to_a_cap(self, adapter: Adapter) -> None:
         sleeps = Sleeps()
         provider = adapter.build(

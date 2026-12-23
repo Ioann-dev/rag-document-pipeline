@@ -1,0 +1,144 @@
+name: CI
+
+# Runs on pushes to main and on pull requests (never pull_request_target: untrusted code from a
+# fork must not run with this repository's secrets or write token). No job uses secrets.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  UV_VERSION: "0.13.15"
+  UV_PYTHON: "3.12"
+  UV_LOCKED: "1" # every uv command must use uv.lock exactly; a stale lock fails the job
+  PYTHONHASHSEED: "0"
+
+jobs:
+  static:
+    name: Lint, format, types, lock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - run: uv lock --check
+      - run: uv sync --all-extras
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+
+  tests:
+    name: Tests without a database (coverage gate 90%)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - run: uv sync --all-extras
+      # The PostgreSQL tests skip themselves here (no DSN); the `postgres` job below must run them.
+      - run: uv run pytest --cov-fail-under=90 --cov-report=xml -p no:cacheprovider
+
+  postgres:
+    name: Tests against real PostgreSQL + pgvector
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        # Same digest-pinned image as docker/compose.pgvector.yaml. The password is a throwaway
+        # value for an ephemeral service container that is only reachable from this job.
+        image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+        env:
+          POSTGRES_USER: rag
+          POSTGRES_PASSWORD: ci-only-ephemeral
+          POSTGRES_DB: rag
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rag -d rag" --health-interval 5s --health-timeout 5s
+          --health-retries 20
+    env:
+      RAG_TEST_POSTGRES_DSN: postgresql://rag:ci-only-ephemeral@127.0.0.1:5432/rag
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - run: uv sync --all-extras
+      - name: Full suite with the database (junit report required)
+        run: uv run pytest --cov-fail-under=90 -p no:cacheprovider --junitxml=junit.xml
+      - name: Fail if any test was skipped or the mandatory database tests did not run
+        run: |
+          uv run python - <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("junit.xml").getroot()
+          suite = root if root.tag == "testsuite" else root.find("testsuite")
+          assert suite is not None, "junit.xml has no testsuite"
+          total, skipped = int(suite.get("tests", 0)), int(suite.get("skipped", 0))
+          failures = int(suite.get("failures", 0)) + int(suite.get("errors", 0))
+          postgres = [
+              c for c in suite.iter("testcase") if "integration.postgres" in (c.get("classname") or "")
+          ]
+          print(f"tests={total} skipped={skipped} failed={failures} postgres_tests={len(postgres)}")
+          if skipped or failures or len(postgres) < 67:
+              sys.exit("mandatory PostgreSQL tests were skipped, missing, or failing")
+          PY
+
+  package:
+    name: Build, core-only install, offline evaluation, API smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - run: uv build
+      - name: Core-only wheel installs and runs offline
+        run: |
+          uv venv --python 3.12 "$RUNNER_TEMP/core"
+          uv pip install --python "$RUNNER_TEMP/core/bin/python" dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/core/bin/rag-pipeline-demo" | grep -q "SIMULATED OFFLINE DEMO"
+          "$RUNNER_TEMP/core/bin/python" -I -c "import importlib.util as u; assert not u.find_spec('fastapi') and not u.find_spec('openai')"
+      - name: Wheel with the api extra passes the API smoke test
+        run: |
+          uv venv --python 3.12 "$RUNNER_TEMP/api"
+          wheel="$(ls "$PWD"/dist/*.whl)"
+          uv pip install --python "$RUNNER_TEMP/api/bin/python" "${wheel}[api]"
+          "$RUNNER_TEMP/api/bin/python" scripts/api_smoke.py "$RUNNER_TEMP/api/bin/rag-pipeline-api"
+      - name: Offline evaluation (thresholds enforced) and abstention baseline
+        run: |
+          uv sync --all-extras
+          mkdir -p eval-out
+          uv run rag-pipeline-eval --suite independent --enforce \
+            --json-out eval-out/independent.json --markdown-out eval-out/independent.md
+          uv run rag-pipeline-eval --abstention > eval-out/abstention.txt
+          uv run rag-pipeline-eval > eval-out/retrieval.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evaluation-reports
+          path: eval-out/
+          if-no-files-found: error
+          retention-days: 14

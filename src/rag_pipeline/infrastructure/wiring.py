@@ -1,5 +1,7 @@
 """Construction of embedders, stores and retrievers from settings (composition root helpers)."""
 
+from collections.abc import Callable
+
 from rag_pipeline.domain import ErrorCode, PipelineException, PipelineStage
 from rag_pipeline.embeddings import EmbeddingProvider, HashingEmbeddingProvider
 from rag_pipeline.generation import (
@@ -10,7 +12,7 @@ from rag_pipeline.generation import (
     RetryPolicy,
 )
 from rag_pipeline.infrastructure.config import Settings
-from rag_pipeline.rag import ContextBudget, EvidencePolicy, RagPipeline
+from rag_pipeline.rag import ContextBudget, EvidencePolicy, RagObserver, RagPipeline
 from rag_pipeline.retrieval import (
     BoundedRetriever,
     DuplicateAwareRetriever,
@@ -27,13 +29,15 @@ from rag_pipeline.storage import InMemoryVectorStore, TextSearchStore, VectorSto
 _HARD_TOP_K = 100  # RetrievalQuery.top_k upper bound
 
 
-def build_embedder(settings: Settings) -> EmbeddingProvider:
+def build_embedder(
+    settings: Settings, *, on_retry: Callable[[], None] | None = None
+) -> EmbeddingProvider:
     """The configured embedder. The default is the offline, *lexical* hashing provider."""
     if settings.embedding_provider == "openai":
         from rag_pipeline.embeddings.openai import OpenAIEmbeddingProvider  # noqa: PLC0415
 
         assert settings.openai_api_key is not None  # noqa: S101 - enforced by Settings
-        return OpenAIEmbeddingProvider(
+        provider = OpenAIEmbeddingProvider(
             api_key=settings.openai_api_key,
             model=settings.openai_model,
             dimensions=settings.embedding_dimensions,
@@ -43,6 +47,8 @@ def build_embedder(settings: Settings) -> EmbeddingProvider:
             max_batch_size=settings.embedding_batch_size,
             max_concurrency=settings.embedding_max_concurrency,
         )
+        provider.on_retry = on_retry
+        return provider
     return HashingEmbeddingProvider(
         dimensions=settings.embedding_dimensions, max_batch_size=settings.embedding_batch_size
     )
@@ -105,11 +111,14 @@ def build_retriever(
     )
 
 
-def build_generator(settings: Settings) -> GenerationProvider:
+def build_generator(
+    settings: Settings, *, on_retry: Callable[[], None] | None = None
+) -> GenerationProvider:
     """The configured generation provider. The default is the offline, *simulated* one."""
     policy = RetryPolicy(
         max_retries=settings.generation_max_retries,
         request_timeout=settings.generation_request_timeout_seconds,
+        on_retry=on_retry,
     )
     if settings.generation_provider == "openai":
         assert settings.openai_api_key is not None  # noqa: S101 - enforced by Settings
@@ -147,6 +156,7 @@ def build_evidence_policy(settings: Settings, embedder: EmbeddingProvider) -> Ev
             "min_rerank": settings.evidence_min_rerank,
             "min_supporting_signals": settings.evidence_min_signals,
             "min_evidence_chunks": settings.evidence_min_chunks,
+            "min_stopword_ratio": settings.evidence_min_stopword_ratio,
         }
     )
 
@@ -158,6 +168,7 @@ def build_rag_pipeline(
     generator: GenerationProvider,
     *,
     mode: str | None = None,
+    observer: RagObserver | None = None,
 ) -> RagPipeline:
     """A fully wired :class:`RagPipeline`. Reranking, if enabled, is a pipeline stage."""
     retriever = build_retriever(
@@ -176,4 +187,6 @@ def build_rag_pipeline(
         candidate_pool=min(settings.rag_candidate_pool, settings.max_top_k),
         max_output_tokens=settings.max_output_tokens,
         generation_timeout_seconds=settings.rag_deadline_seconds,
+        observer=observer,
+        provider_label=settings.generation_provider,
     )

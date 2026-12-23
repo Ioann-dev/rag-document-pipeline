@@ -72,10 +72,12 @@ module-name = "rag_pipeline"
 [dependency-groups]
 dev = [
     "anthropic>=2.24.0",
+    "bandit>=1.9.4",
     "fastapi>=0.168.4",
     "httpx>=0.29.0",
     "mypy>=2.5.0",
     "openai>=3.74.1",
+    "pip-audit>=2.10.1",
     "psycopg-pool>=3.3.4",
     "psycopg[binary]>=3.3.10",
     "pypdf>=7.4.2",
@@ -91,7 +93,7 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-src = ["src", "tests"]
+src = ["src", "tests", "benchmarks", "scripts"]
 
 [tool.ruff.lint]
 select = [
@@ -101,6 +103,8 @@ select = [
 ignore = ["PLR0913"]
 
 [tool.ruff.lint.per-file-ignores]
+"scripts/**" = ["T201", "S101", "S603", "S310", "PLR2004", "PLR0915"]
+"benchmarks/**" = ["T201", "S101", "PLR2004", "PLC0415", "S311"]
 "tests/**" = ["S101", "PLR2004", "S105", "S106", "S107", "S603", "RUF001", "PT018"]
 "src/rag_pipeline/infrastructure/demo.py" = ["T201"]
 "src/rag_pipeline/infrastructure/ingest_cli.py" = ["T201"]
@@ -114,7 +118,7 @@ quote-style = "double"
 
 [tool.mypy]
 strict = true
-files = ["src", "tests"]
+files = ["src", "tests", "benchmarks", "scripts"]
 python_version = "3.12"
 plugins = ["pydantic.mypy"]
 warn_unreachable = true

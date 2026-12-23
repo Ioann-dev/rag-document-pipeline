@@ -1,4 +1,4 @@
-# Architecture (Phases 1-4)
+# Architecture (Phases 1-5)
 
 Phase 2 adds real local ingestion on top of the Phase 1 contracts; see
 [ingestion.md](ingestion.md) for formats, normalisation, chunking, identity and security detail.
@@ -271,3 +271,53 @@ flowchart TB
   deadlines, concurrent queries; overload is a fast, retryable 503 rather than unbounded buffering.
 - **Optional dependencies behind extras** (`api`, `anthropic`, `openai`, `postgres`, ...): the
   core package and every Phase 1-3 demo still work with none of them installed.
+
+## Phase 5 additions
+
+Details: [evaluation.md](evaluation.md), [observability.md](observability.md),
+[performance.md](performance.md), [threat-model.md](threat-model.md) and [../SECURITY.md](../SECURITY.md).
+
+```mermaid
+flowchart LR
+    REQ[Request] --> MW
+    subgraph MW["RequestContextMiddleware (pure ASGI)"]
+        direction TB
+        F1[in-flight cap] --> F2[per-peer rate limit] --> F3[body / upload size] --> F4[response cap + headers]
+    end
+    MW --> AUTH[Bearer auth + failure lockout]
+    AUTH --> H[Handlers]
+    H --> RP[RagPipeline]
+    MW -. numbers only .-> T[(Telemetry registry)]
+    H -. numbers only .-> T
+    RP -. RagObserver .-> T
+    EMB[Instrumented embedder] -.-> T
+    GEN[Instrumented generator] -.-> T
+    T --> METRICS[GET /metrics - authenticated]
+    MW -. redacted JSON .-> LOG[(logs)]
+    EV[Evaluation suite] --> RP
+    EV --> RPT[JSON + Markdown report, thresholds]
+```
+
+### Decisions and trade-offs
+
+- **Observability is injected, not woven in.** `RagPipeline` accepts an optional `RagObserver`
+  protocol; the embedder and generator are wrapped by decorators; the middleware and task manager
+  expose counters. The core pipeline never imports the metrics package, and telemetry code only
+  ever sees numbers and enum values, so it cannot leak content by construction.
+- **A hand-written metrics registry instead of a client library.** It is about 200 lines, has no
+  dependency, and enforces what this project needs (closed label vocabularies, a series cap,
+  deterministic rendering). The cost is that it is not a full Prometheus client (no multiprocess
+  mode, no exemplars).
+- **Admission control lives in the ASGI middleware**, before routing and authentication, so
+  floods cost almost nothing and lockout state does not depend on handler behaviour. The cost is
+  in-process, per-process state: it does not coordinate across workers or hosts.
+- **Peer identity is conservative.** Forwarded headers are off by default because trusting them
+  by default lets any client pick its own rate-limit identity.
+- **Evaluation is a library plus a thin CLI.** `evaluation.suite` is pure scoring and reporting
+  (no I/O, no clock); `eval_cli` wires stores and pipelines. Retrieval accuracy, grounding and
+  answer/abstain behaviour are separate sections of the report on purpose.
+- **Evidence acceptance gained one structural check** (keyword-list guard) rather than a new
+  model: cheap, explainable, measurable, and openly limited.
+- **CI mirrors local commands.** Workflows only call commands that run locally; the database job
+  fails if any mandatory PostgreSQL test is skipped; actions are pinned by SHA and downloaded
+  binaries by checksum.

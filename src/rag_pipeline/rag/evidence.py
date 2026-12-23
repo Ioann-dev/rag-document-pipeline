@@ -120,6 +120,24 @@ STOPWORDS = frozenset(
 )
 
 
+def stopword_ratio(text: str) -> tuple[int, float]:
+    """``(token count, share of tokens that are stop-words)`` for ``text``."""
+    tokens = tokenize(text)
+    if not tokens:
+        return 0, 0.0
+    return len(tokens), sum(t in STOPWORDS for t in tokens) / len(tokens)
+
+
+def _keyword_list_reason(text: str, policy: "EvidencePolicy") -> str | None:
+    if policy.min_stopword_ratio <= 0:
+        return None
+    count, ratio = stopword_ratio(text)
+    if count >= policy.keyword_list_min_tokens and ratio < policy.min_stopword_ratio:
+        floor = policy.min_stopword_ratio
+        return f"keyword-list-like text (stop-word share {ratio:.2f} < {floor:.2f})"
+    return None
+
+
 def content_terms(text: str) -> frozenset[str]:
     """Distinct lower-cased terms of ``text`` without stop-words and one-character tokens."""
     return frozenset(t for t in tokenize(text) if len(t) > 1 and t not in STOPWORDS)
@@ -142,6 +160,12 @@ class EvidencePolicy(DomainModel):
     min_rerank: Annotated[float, Field(ge=0.0, le=1.0)] = 0.4
     min_supporting_signals: Annotated[int, Field(ge=1, le=8)] = 1
     min_evidence_chunks: Annotated[int, Field(ge=1, le=50)] = 1
+    # Keyword-list guard: running prose is a third or more stop-words ("the", "of", "when");
+    # a keyword dump has almost none. Chunks of at least ``keyword_list_min_tokens`` words with a
+    # stop-word share below ``min_stopword_ratio`` are not accepted as evidence. 0.0 disables.
+    # It is a cheap structural check, not a defence: padding a decoy with stop-words defeats it.
+    min_stopword_ratio: Annotated[float, Field(ge=0.0, le=0.5)] = 0.05
+    keyword_list_min_tokens: Annotated[int, Field(ge=5, le=200)] = 12
 
     @classmethod
     def for_embedding_kind(cls, kind: EmbeddingKind) -> "EvidencePolicy":
@@ -227,7 +251,10 @@ def assess(
     best_lexical = max(lexical_scores, default=0.0)
     decisions: list[EvidenceDecision] = []
     for result in results:
-        if not terms and result.score_kind is not ScoreKind.RERANKED:
+        keyword_list = _keyword_list_reason(result.chunk.text, policy)
+        if keyword_list is not None:
+            accepted, reason = False, keyword_list
+        elif not terms and result.score_kind is not ScoreKind.RERANKED:
             accepted, reason = False, "the question has no content terms"
         else:
             accepted, reason = _decide(

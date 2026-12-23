@@ -91,6 +91,7 @@ class Settings(BaseSettings):
     evidence_min_rerank: Annotated[float, Field(ge=0.0, le=1.0)] = 0.4
     evidence_min_signals: Annotated[int, Field(ge=1, le=8)] = 1
     evidence_min_chunks: Annotated[int, Field(ge=1, le=50)] = 1
+    evidence_min_stopword_ratio: Annotated[float, Field(ge=0.0, le=0.5)] = 0.05  # 0 disables
 
     # Phase 4: HTTP API (single-tenant reference application)
     api_auth_token: SecretStr | None = None
@@ -107,6 +108,19 @@ class Settings(BaseSettings):
     api_max_concurrent_queries: Annotated[int, Field(ge=1, le=256)] = 16
     api_max_page_size: Annotated[int, Field(ge=1, le=500)] = 100
     api_shutdown_grace_seconds: Annotated[float, Field(gt=0, le=120)] = 10.0
+
+    # Phase 5: API admission control, observability
+    api_rate_limit_per_minute: Annotated[int, Field(ge=0, le=100_000)] = 120  # 0 disables
+    api_rate_limit_burst: Annotated[int, Field(ge=1, le=10_000)] = 30
+    api_rate_limit_max_peers: Annotated[int, Field(ge=16, le=100_000)] = 4096
+    api_auth_max_failures: Annotated[int, Field(ge=1, le=1000)] = 5
+    api_auth_failure_window_seconds: Annotated[float, Field(gt=0, le=86_400)] = 300.0
+    api_auth_lockout_seconds: Annotated[float, Field(gt=0, le=86_400)] = 300.0
+    api_max_in_flight: Annotated[int, Field(ge=1, le=4096)] = 64
+    api_max_response_bytes: Annotated[int, Field(ge=1_024, le=67_108_864)] = 2_097_152
+    api_trusted_proxy_hops: Annotated[int, Field(ge=0, le=5)] = 0
+    api_metrics_enabled: bool = True
+    api_log_json: bool = True
 
     # Phase 3: storage backend
     store_backend: Literal["memory", "postgres"] = "memory"

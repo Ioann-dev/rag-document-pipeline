@@ -876,7 +876,13 @@ class TestDocsReadinessAndLogging:
         await client.get(
             "/api/v1/documents", headers={"Authorization": "Bearer wrong-token-value-9999"}
         )
-        text = "\n".join(r.getMessage() for r in caplog.records)
+        # The access log is structured: the route template and ids travel as record fields.
+        fields = [
+            "route={route} status={status} id={request_id}".format(**r.__dict__)
+            for r in caplog.records
+            if hasattr(r, "route")
+        ]
+        text = "\n".join([r.getMessage() for r in caplog.records] + fields)
         assert "route=/api/v1/query" in text
         assert "route=/api/v1/tasks/{task_id}" in text
         for private in (

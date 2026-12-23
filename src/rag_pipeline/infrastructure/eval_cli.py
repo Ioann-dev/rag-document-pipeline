@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from rag_pipeline.chunking import ParagraphChunker
 from rag_pipeline.domain import ErrorCode, PipelineException, PipelineStage
@@ -12,15 +13,27 @@ from rag_pipeline.evaluation import (
     AbstentionDataset,
     AbstentionReport,
     EvalDataset,
+    EvalSuite,
+    EvalThresholds,
     EvaluationReport,
+    SuiteReport,
     abstention_dataset,
     default_dataset,
     evaluate_abstention,
     evaluate_modes,
+    evaluate_suite,
+    independent_suite,
 )
 from rag_pipeline.evaluation.dataset import EvalDocument
+from rag_pipeline.evaluation.independent import THRESHOLDS as INDEPENDENT_THRESHOLDS
+from rag_pipeline.generation import ExtractiveGenerationProvider
 from rag_pipeline.infrastructure.config import Settings, load_settings
-from rag_pipeline.infrastructure.wiring import build_evidence_policy, build_retriever, open_store
+from rag_pipeline.infrastructure.wiring import (
+    build_evidence_policy,
+    build_rag_pipeline,
+    build_retriever,
+    open_store,
+)
 from rag_pipeline.ingestion import IngestionLimits, IngestionService, InMemoryDocumentLoader
 from rag_pipeline.processing import PlainTextParser
 from rag_pipeline.storage import DocumentIndex, VectorStore
@@ -120,6 +133,57 @@ async def run_abstention(
             await close()
 
 
+async def run_suite(
+    settings: Settings,
+    suite: EvalSuite,
+    *,
+    thresholds: EvalThresholds | None = None,
+    store: VectorStore | None = None,
+    embedder: EmbeddingProvider | None = None,
+    cleanup: bool = True,
+) -> SuiteReport:
+    """Run ``suite`` end to end with the **simulated** extractive generator."""
+    embedder = embedder or HashingEmbeddingProvider(dimensions=settings.embedding_dimensions)
+    owned_store = store is None
+    store = store if store is not None else await open_store(settings, embedder)
+    generator = ExtractiveGenerationProvider()
+    try:
+        await _index_corpus(settings, suite.documents, store, embedder)
+        retrievers = {m: build_retriever(settings, embedder, store, mode=m) for m in MODES}
+        pipelines = {
+            m: build_rag_pipeline(settings, embedder, store, generator, mode=m) for m in MODES
+        }
+        return await evaluate_suite(
+            suite,
+            retrievers=retrievers,
+            pipelines=pipelines,
+            policy=build_evidence_policy(settings, embedder),
+            embedding=f"{embedder.model_id} (lexical hashed, offline)",
+            generator="extractive (SIMULATED)",
+            thresholds=thresholds,
+        )
+    finally:
+        if cleanup:
+            await _cleanup(store, suite.documents)
+        close = getattr(store, "close", None) if owned_store else None
+        if close is not None:
+            await close()
+
+
+def _suite_main(settings: Settings, args: argparse.Namespace) -> int:
+    suite = independent_suite()
+    result = asyncio.run(run_suite(settings, suite, thresholds=INDEPENDENT_THRESHOLDS))
+    if args.json_out:
+        args.json_out.write_text(result.to_json(), encoding="utf-8")
+    if args.markdown_out:
+        args.markdown_out.write_text(result.to_markdown(), encoding="utf-8")
+    print(result.to_json() if args.json else result.to_markdown())
+    if result.threshold_failures:
+        print("threshold failures: " + "; ".join(result.threshold_failures), file=sys.stderr)
+        return 2 if args.enforce else 0
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Console entry point."""
     parser = argparse.ArgumentParser(
@@ -131,11 +195,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--abstention", action="store_true", help="evaluate answer-vs-abstain evidence gating"
     )
+    parser.add_argument(
+        "--suite",
+        choices=["independent"],
+        help="run the versioned end-to-end RAG suite (retrieval, grounding, abstention)",
+    )
+    parser.add_argument("--json-out", type=Path, help="write the suite report as JSON to this file")
+    parser.add_argument("--markdown-out", type=Path, help="write the suite report as Markdown")
+    parser.add_argument(
+        "--enforce", action="store_true", help="exit 2 if the suite's thresholds are violated"
+    )
     parser.add_argument("--min-score", type=float, default=0.1, help="cosine threshold (vector)")
     args = parser.parse_args(argv)
     try:
         overrides = {"store_backend": args.store} if args.store else {}
         settings = load_settings(**overrides)
+        if args.suite:
+            return _suite_main(settings, args)
         report: EvaluationReport | AbstentionReport = (
             asyncio.run(run_abstention(settings))
             if args.abstention

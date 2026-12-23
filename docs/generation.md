@@ -59,6 +59,11 @@ single threshold**, because the score kinds are not comparable:
 | `rrf` | accepted when at least `min_supporting_signals` of its *component* rankings pass their own kind's rule | an RRF score depends only on ranks and weights, so it is never thresholded |
 | `rerank` | `score >= min_rerank` | the heuristic reranker's own [0, 1] score |
 
+A **keyword-list guard** runs first for every kind: a chunk of at least 12 words whose stop-word
+share is below 5% is rejected as "keyword-list-like" (`RAG_EVIDENCE_MIN_STOPWORD_RATIO`, 0
+disables). It catches stop-word-free keyword dumps and is trivially evaded by padding them with
+stop-words; see [evaluation.md](evaluation.md) for the measured effect and its costs.
+
 *Content terms* are the question's tokens minus stop-words and one-character tokens. A question
 with no content terms ("what does it say?") is never accepted by an overlap rule. The policy also
 has `min_evidence_chunks` (default 1). Every chunk gets a recorded decision and a human-readable
@@ -94,8 +99,9 @@ What is **not** solved, by design of the policy and reported as failures:
 - paraphrases (`p01`–`p04`): a lexical embedder cannot match meaning, so they are refused;
 - an on-topic question the corpus does not answer (`a04`, "tidal range … in meters"): its words
   *are* in the corpus, so the policy accepts it;
-- keyword stuffing (`d01`, `d02`): a decoy that contains the topic words passes every rule and
-  also *contaminates* answerable questions' evidence;
+- keyword stuffing (`d01`, `d02`): Phase 4 accepted both; the Phase 5 keyword-list guard now
+  rejects the long stop-word-free decoy chunk (1 of 2 fixed) but not a short fragment of it nor a
+  decoy padded with stop-words, which still contaminates evidence;
 - true ambiguity: the policy cannot tell that a question is ambiguous.
 
 The thresholds were not tuned to these cases. The numbers come from a tiny synthetic corpus and

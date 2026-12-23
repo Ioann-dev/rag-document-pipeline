@@ -227,4 +227,8 @@ async def test_abstention_behaviour_holds_on_postgres_and_cleans_up_after_itself
         by_category = {c.category: c for c in mode.categories}
         assert by_category["unrelated"].correct == by_category["unrelated"].cases
         assert by_category["original_negative"].correct == by_category["original_negative"].cases
-        assert by_category["keyword_stuffed_decoy"].correct == 0  # same blind spot as in memory
+        # The guard catches the long decoy chunk only; the short fragment is a documented gap.
+        assert (
+            by_category["keyword_stuffed_decoy"].correct
+            < by_category["keyword_stuffed_decoy"].cases
+        )

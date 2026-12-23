@@ -3,7 +3,7 @@
 import asyncio
 import math
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import ModuleType
 
 from rag_pipeline.domain import ErrorCode, PipelineException, PipelineStage
@@ -20,6 +20,7 @@ class RetryPolicy:
     backoff_seconds: float = 0.5
     max_backoff_seconds: float = 8.0
     request_timeout: float = 60.0
+    on_retry: Callable[[], None] | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.max_retries < 0 or self.backoff_seconds < 0 or self.max_backoff_seconds < 0:
@@ -104,5 +105,7 @@ async def call_with_retries[T](
         if not error.error.retryable or attempt >= policy.max_retries:
             raise error
         delay = hint if hint is not None else policy.backoff_seconds * (2**attempt)
+        if policy.on_retry is not None:
+            policy.on_retry()
         await sleep(min(delay, policy.max_backoff_seconds))
         attempt += 1

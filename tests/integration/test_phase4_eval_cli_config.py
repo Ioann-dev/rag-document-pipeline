@@ -83,8 +83,11 @@ class TestAbstentionEvaluation:
         for mode in report.modes:
             by_category = {c.category: c for c in mode.categories}
             decoy = by_category["keyword_stuffed_decoy"]
-            assert decoy.correct == 0  # the decoy always passes: documented limitation
-            assert decoy.contaminated == decoy.cases
+            # Phase 5 keyword-list guard: the stop-word-free decoy chunk of >= 12 words is now
+            # rejected, but the shorter fragment left by the 140-character chunker is still
+            # accepted (too short to judge). The remaining failure is reported, not hidden.
+            assert decoy.correct < decoy.cases
+            assert decoy.contaminated >= 1
             assert "a04" in mode.failures  # "tidal range ... in meters": on topic, no answer
             assert {"p01", "p02", "p03", "p04"} <= set(mode.failures)  # paraphrases: lexical only
 
