@@ -32,10 +32,24 @@ def peer_of(client: tuple[str, int] | None, headers: Mapping[str, str], trusted_
 
 
 def _normalise(value: str) -> str | None:
+    """One canonical string per address, independent of Python version and input spelling.
+
+    ``str()`` of an IPv4-mapped IPv6 address differs between CPython patch releases
+    (``::ffff:1.2.3.4`` versus ``::ffff:102:304``), and a scope id (``fe80::1%eth0``) is part of
+    the text. Rebuilding the address from its packed bytes drops the scope, and an IPv4-mapped
+    address is reported as the IPv4 address it denotes, so every spelling of one host shares one
+    rate-limit and lockout identity.
+    """
     try:
-        return str(ipaddress.ip_address(value))
+        address = ipaddress.ip_address(value)
     except ValueError:
         return None
+    if isinstance(address, ipaddress.IPv6Address):
+        address = ipaddress.IPv6Address(address.packed)
+        mapped = address.ipv4_mapped
+        if mapped is not None:
+            return str(mapped)
+    return str(address)
 
 
 @dataclass(slots=True)
